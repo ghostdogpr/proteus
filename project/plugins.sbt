@@ -8,3 +8,7 @@ addSbtPlugin("org.scalameta"  % "sbt-native-image"    % "0.7.0")
 addSbtPlugin("com.typesafe"   % "sbt-mima-plugin"     % "1.2.1")
 
 libraryDependencies += "com.thesamet.scalapb" %% "compilerplugin" % "0.11.21"
+
+// sbt-protoc 1.1.0-RC3 uses protoc-bridge 0.10.0 while ScalaPB 0.11.21 was built against 0.9.10.
+// sbt-protoc tests this pairing, so the eviction is accepted until ScalaPB moves to protoc-bridge 0.10.
+libraryDependencySchemes += "com.thesamet.scalapb" %% "protoc-bridge" % VersionScheme.Always
