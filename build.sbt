@@ -2,7 +2,7 @@ val scala3Version = "3.9.0"
 val scalaVersions = Seq(scala3Version)
 
 val grpcVersion                 = "1.86.0"
-val scalaProtobufRuntimeVersion = "0.9.0"
+val scalaProtobufRuntimeVersion = "0.9.1"
 val zioBlocksSchemaVersion      = "0.0.58"
 val zioVersion                  = "2.1.27"
 val fs2Version                  = "3.16.0"
