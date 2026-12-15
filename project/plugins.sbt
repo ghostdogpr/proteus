@@ -7,4 +7,4 @@ addSbtPlugin("com.github.sbt" % "sbt-native-packager" % "1.13.0")
 addSbtPlugin("org.scalameta"  % "sbt-native-image"    % "0.7.0")
 addSbtPlugin("com.typesafe"   % "sbt-mima-plugin"     % "1.2.1")
 
-libraryDependencies += "com.thesamet.scalapb" %% "compilerplugin" % "0.11.22"
+libraryDependencies += "com.thesamet.scalapb" %% "compilerplugin" % "1.0.0"
