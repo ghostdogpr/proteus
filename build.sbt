@@ -9,7 +9,7 @@ val fs2Version                  = "3.16.0"
 val catsEffectVersion           = "3.7.1"
 val oxVersion                   = "1.1.3"
 val kyoVersion                  = "1.0.0-RC7"
-val chimneyVersion              = "1.11.0"
+val chimneyVersion              = "2.1.2"
 val circeVersion                = "0.14.17"
 val zioSchemaVersion            = "1.9.2"
 val upickleVersion              = "4.4.3"
@@ -198,6 +198,8 @@ lazy val benchmarks = project
   .settings(commonSettings)
   .settings(publish / skip := true)
   .settings(
+    // chimney-protobufs is built against an older scalapb-runtime. Remove once it depends on 1.0.0.
+    libraryDependencySchemes += "com.thesamet.scalapb" %% "scalapb-runtime" % "always",
     libraryDependencies ++= Seq(
       "com.thesamet.scalapb" %% "scalapb-runtime"     % scalapb.compiler.Version.scalapbVersion % "protobuf",
       "io.scalaland"         %% "chimney-protobufs"   % chimneyVersion,
@@ -206,7 +208,7 @@ lazy val benchmarks = project
       "io.bullet"            %% "borer-derivation"    % borerVersion,
       "io.getkyo"            %% "kyo-schema-protobuf" % kyoVersion
     ),
-    Compile / PB.targets := Seq(
+    Compile / PB.targets                               := Seq(
       scalapb.gen(scala3Sources = true) -> (Compile / sourceManaged).value / "scalapb"
     ),
     scalacOptions ++= Seq(
@@ -225,6 +227,8 @@ lazy val examples = project
   .settings(commonSettings)
   .settings(publish / skip := true)
   .settings(
+    // chimney-protobufs is built against an older scalapb-runtime. Remove once it depends on 1.0.0.
+    libraryDependencySchemes += "com.thesamet.scalapb" %% "scalapb-runtime" % "always",
     libraryDependencies ++=
       Seq(
         "io.grpc"               % "grpc-netty"        % grpcVersion,
@@ -232,11 +236,11 @@ lazy val examples = project
         "com.thesamet.scalapb" %% "scalapb-runtime"   % scalapb.compiler.Version.scalapbVersion % "protobuf",
         "io.scalaland"         %% "chimney-protobufs" % chimneyVersion
       ),
-    Compile / PB.targets := Seq(
+    Compile / PB.targets                               := Seq(
       scalapb.gen(scala3Sources = true) -> (Compile / sourceManaged).value / "scalapb"
     ),
     scalacOptions ++= Seq("-Wconf:msg=(discarded non-Unit):silent"),
-    generateProtos       := Def.uncached((Compile / runMain).toTask(" proteus.examples.greeter.ProtoGen").value)
+    generateProtos                                     := Def.uncached((Compile / runMain).toTask(" proteus.examples.greeter.ProtoGen").value)
   )
   .dependsOn(zioGrpc, fs2Grpc, oxGrpc, kyoGrpc)
 
