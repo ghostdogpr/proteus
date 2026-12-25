@@ -2,7 +2,12 @@ package proteus
 
 import java.util.concurrent.{CompletableFuture, TimeUnit}
 
-import io.grpc.{CallOptions, ClientCall, Metadata, Status}
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.*
+import scala.util.{Success, Try}
+
+import io.grpc.*
 import io.grpc.netty.{NettyChannelBuilder, NettyServerBuilder}
 import ox.{inScopeRunner, supervised}
 import ox.flow.Flow
@@ -244,6 +249,51 @@ object OxBackendSpec extends ZIOSpecDefault {
         } finally {
           server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
           channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
+        }
+      }
+    },
+    test("repeated readiness signals do not block a call or change its request metadata") {
+      supervised {
+        val serverInterceptor = new io.grpc.ServerInterceptor {
+          def interceptCall[Req, Resp](call: ServerCall[Req, Resp], headers: Metadata, next: ServerCallHandler[Req, Resp]): ServerCall.Listener[Req] =
+            new ForwardingServerCallListener.SimpleForwardingServerCallListener[Req](next.startCall(call, headers)) {
+              override def onReady(): Unit = (1 to 3).foreach(_ => super.onReady())
+            }
+        }
+        val clientInterceptor = new ClientInterceptor {
+          def interceptCall[Req, Resp](method: MethodDescriptor[Req, Resp], options: CallOptions, next: Channel): ClientCall[Req, Resp] =
+            new ForwardingClientCall.SimpleForwardingClientCall[Req, Resp](next.newCall(method, options)) {
+              override def start(listener: ClientCall.Listener[Resp], headers: Metadata): Unit =
+                super.start(
+                  new ForwardingClientCallListener.SimpleForwardingClientCallListener[Resp](listener) {
+                    override def onReady(): Unit = (1 to 3).foreach(_ => super.onReady())
+                  },
+                  headers
+                )
+            }
+        }
+        val service           = Service("ReadyService").rpc(bidiStreamingRpc).rpc(serverStreamingRpc)
+        val serverService     = ServerService(using OxServerBackend(inScopeRunner()))
+          .rpc(bidiStreamingRpc, bidiStreamingOx)
+          .rpc(serverStreamingRpc, serverStreamingOx)
+          .build(service)
+
+        val port    = 8008
+        val server  = NettyServerBuilder.forPort(port).addService(ServerInterceptors.intercept(serverService, serverInterceptor)).build().start()
+        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
+
+        try {
+          val backend         = OxClientBackend(ClientInterceptors.intercept(channel, clientInterceptor))
+          val metadata        = new Metadata()
+          val bidiClient      = backend.clientWithMetadata(bidiStreamingRpc, service)
+          val streamingClient = backend.client(serverStreamingRpc, service)
+          val bidi            = Try(Await.result(Future(bidiClient(Flow.fromValues(StreamRequest(1)), metadata).runToList()), 5.seconds))
+          val serverStreaming = Try(Await.result(Future(streamingClient(StreamRequest(1)).runToList()), 5.seconds))
+
+          assertTrue(bidi == Success(List(StreamResponse(2))), serverStreaming == Success(List(StreamResponse(1))), metadata.keys.isEmpty)
+        } finally {
+          server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS): Unit
+          channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     }
