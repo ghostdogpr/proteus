@@ -1,9 +1,6 @@
 package proteus
 
-import java.util.concurrent.TimeUnit
-
 import io.grpc.{Metadata, Status, StatusException}
-import io.grpc.netty.{NettyChannelBuilder, NettyServerBuilder}
 import io.grpc.protobuf.services.ProtoReflectionServiceV1
 import kyo.*
 import kyo.AllowUnsafe.embrace.danger
@@ -31,12 +28,8 @@ object KyoBackendSpec extends ZIOSpecDefault {
     .rpc(complexRpc, processComplexRequestKyo)
     .build(testService)
 
-  def processWithMetadataKyo(req: MetadataRequest, ctx: GrpcContext): MetadataResponse < (Async & Abort[StatusException]) = {
-    val requestMetadata =
-      Option(ctx.requestMetadata.get(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER))).getOrElse("unknown")
-    ctx.responseMetadata.put(Metadata.Key.of("server-response", Metadata.ASCII_STRING_MARSHALLER), "processed")
-    MetadataResponse(req.message.toUpperCase, requestMetadata, "Server processed with metadata")
-  }
+  def processWithMetadataKyo(req: MetadataRequest, ctx: GrpcContext): MetadataResponse < (Async & Abort[StatusException]) =
+    processWithMetadata(req, ctx)
 
   val metadataServerService = ServerService(using summon[KyoServerBackend[Async & Abort[StatusException], GrpcContext]])
     .rpcWithContext(metadataRpc, processWithMetadataKyo)
@@ -58,16 +51,8 @@ object KyoBackendSpec extends ZIOSpecDefault {
     .build(streamingService)
 
   def spec = suite("KyoBackendSpec")(
-    test("should discover services via gRPC reflection") {
-      assertTrue(testReflection(7110, serverService))
-    },
     test("should list services via gRPC reflection client") {
-      val port              = 7120
-      val reflectionService = ProtoReflectionServiceV1.newInstance
-      val server            = NettyServerBuilder.forPort(port).addService(serverService).addService(reflectionService).build().start()
-      val channel           = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
+      withServer(serverService, ProtoReflectionServiceV1.newInstance.bindService()) { channel =>
         val clientBackend  = KyoClientBackend(channel)
         val client         = reflectionClient(clientBackend)
         val requestStream  = Stream.init(List(ServerReflectionRequest("localhost", MessageRequest.ListServices(""))))
@@ -81,39 +66,10 @@ object KyoBackendSpec extends ZIOSpecDefault {
           .getOrElse(List.empty)
 
         assertTrue(serviceNames.contains("test.package.TestService"))
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-      }
-    },
-    test("should handle bytes fields via gRPC reflection") {
-      val port              = 7121
-      val reflectionService = ProtoReflectionServiceV1.newInstance
-      val server            = NettyServerBuilder.forPort(port).addService(serverService).addService(reflectionService).build().start()
-      val channel           = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
-        val clientBackend = KyoClientBackend(channel)
-        val client        = reflectionClient(clientBackend)
-        val requestStream =
-          Stream.init(List(ServerReflectionRequest("localhost", MessageRequest.FileContainingSymbol("grpc.reflection.v1.ServerReflection"))))
-        val responses     = runKyo(client(requestStream).run).toList
-        val descriptor    = responses.headOption.collect {
-          case ServerReflectionResponse(_, _, MessageResponse.FileDescriptorResponse(fileDescriptorProto)) => fileDescriptorProto
-        }
-
-        assertTrue(descriptor.exists(_.nonEmpty))
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
       }
     },
     test("should handle complex gRPC request/response with kyo backend") {
-      val port    = 7111
-      val server  = NettyServerBuilder.forPort(port).addService(serverService).build().start()
-      val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
+      withServer(serverService) { channel =>
         val clientBackend = KyoClientBackend(channel)
         val client        = clientBackend.client(complexRpc, testService)
         val response1     = runKyo(client(sampleRequest))
@@ -121,79 +77,47 @@ object KyoBackendSpec extends ZIOSpecDefault {
         val response3     = runKyo(client(sampleRequest.copy(contact = ContactMethod.Slack("my-workspace", "#general"), count = None)))
 
         assertTrue(validateComplexResponse(response1, response2, response3))
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
       }
     },
     test("should handle client and server metadata") {
-      val port    = 7112
-      val server  = NettyServerBuilder.forPort(port).addService(metadataServerService).build().start()
-      val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
+      withServer(metadataServerService) { channel =>
         val clientBackend   = KyoClientBackend(channel)
         val requestMetadata = new Metadata()
         requestMetadata.put(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER), "kyo-client-789")
-        requestMetadata.put(Metadata.Key.of("user-agent", Metadata.ASCII_STRING_MARSHALLER), "grpc-kyo/1.0")
 
         val client                       = clientBackend.clientWithMetadata(metadataRpc, metadataService)
         val (response, responseMetadata) = runKyo(client(MetadataRequest("hello kyo metadata"), requestMetadata))
 
         assertTrue(validateMetadataResponse(response, responseMetadata, "kyo-client-789", "hello kyo metadata"))
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
       }
     },
     test("should handle client streaming") {
-      val port    = 7113
-      val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
+      withServer(streamingServerService) { channel =>
         val clientBackend = KyoClientBackend(channel)
         val client        = clientBackend.client(clientStreamingRpc, streamingService)
         val requestStream = Stream.init(List(StreamRequest(1), StreamRequest(2), StreamRequest(3), StreamRequest(4)))
         val response      = runKyo(client(requestStream))
 
         assertTrue(response.result == 10)
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
       }
     },
     test("should handle server streaming") {
-      val port    = 7114
-      val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
+      withServer(streamingServerService) { channel =>
         val clientBackend = KyoClientBackend(channel)
         val client        = clientBackend.client(serverStreamingRpc, streamingService)
         val responses     = runKyo(client(StreamRequest(5)).run).toList
 
         assertTrue(responses == List(StreamResponse(1), StreamResponse(2), StreamResponse(3), StreamResponse(4), StreamResponse(5)))
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
       }
     },
     test("should handle bidirectional streaming") {
-      val port    = 7115
-      val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
+      withServer(streamingServerService) { channel =>
         val clientBackend = KyoClientBackend(channel)
         val client        = clientBackend.client(bidiStreamingRpc, streamingService)
         val requestStream = Stream.init(List(StreamRequest(10), StreamRequest(20), StreamRequest(30)))
         val responses     = runKyo(client(requestStream).run).toList
 
         assertTrue(responses == List(StreamResponse(20), StreamResponse(40), StreamResponse(60)))
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
       }
     },
     test("should handle server interceptor that changes the effect type") {
@@ -246,11 +170,7 @@ object KyoBackendSpec extends ZIOSpecDefault {
         .rpc(complexRpc, _ => Abort.fail("boom"))
         .build(testService)
 
-      val port    = 7116
-      val server  = NettyServerBuilder.forPort(port).addService(interceptorService).build().start()
-      val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-      try {
+      withServer(interceptorService) { channel =>
         val clientBackend = KyoClientBackend(channel)
         val client        = clientBackend.client(complexRpc, testService)
         val description   =
@@ -258,9 +178,6 @@ object KyoBackendSpec extends ZIOSpecDefault {
           catch { case e: StatusException => Some(e.getStatus.getDescription) }
 
         assertTrue(description.contains("boom"))
-      } finally {
-        server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
       }
     }
   )

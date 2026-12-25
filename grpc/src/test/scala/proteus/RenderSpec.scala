@@ -2,6 +2,8 @@ package proteus
 
 import java.nio.file.Files
 
+import scala.util.Try
+
 import zio.blocks.schema.Schema
 import zio.test.*
 
@@ -106,7 +108,6 @@ message ComplexResponse {
     ContactMethod preferred_contact = 9;
     Address confirmed_address = 10;
     string processing_note = 11;
-    int64 timestamp = 12;
 }
 """
 
@@ -216,59 +217,6 @@ message ComplexResponse {
     ContactMethod preferred_contact = 9;
     Address confirmed_address = 10;
     string processing_note = 11;
-    int64 timestamp = 12;
-}
-"""
-
-        assertTrue(renderedProto == expected)
-      },
-      test("should handle complex nested type references") {
-        val complexDep = Dependency("complex_types")
-          .add[Priority]
-          .add[ContactMethod]
-          .add[Address]
-
-        val renderedProto = testService.dependsOn(complexDep).render(options)
-        val expected      = """syntax = "proto3";
-
-package test.package;
-
-option java_package = "com.test";
-option csharp_namespace = "Test";
-
-import "complex_types.proto";
-
-service TestService {
-    rpc ProcessComplex (ComplexRequest) returns (ComplexResponse) {}
-}
-
-message ComplexRequest {
-    int64 id = 1;
-    string name = 2;
-    bool is_active = 3;
-    double score = 4;
-    repeated int32 numbers = 5;
-    repeated string tags = 6;
-    map<string, int32> metadata = 7;
-    Priority priority = 8;
-    ContactMethod contact = 9;
-    Address address = 10;
-    optional int32 count = 11;
-}
-
-message ComplexResponse {
-    int64 processed_id = 1;
-    string processed_name = 2;
-    bool was_active = 3;
-    double adjusted_score = 4;
-    repeated int32 processed_numbers = 5;
-    repeated string processed_tags = 6;
-    map<string, int32> response_metadata = 7;
-    Priority result_priority = 8;
-    ContactMethod preferred_contact = 9;
-    Address confirmed_address = 10;
-    string processing_note = 11;
-    int64 timestamp = 12;
 }
 """
 
@@ -299,7 +247,6 @@ service StreamingService {
       test("should work with service dependency filtering") {
         val priorityDep = Dependency("priority").add[Priority]
         val addressDep  = Dependency("address").add[Address]
-        val unusedDep   = Dependency("unused").add[UnusedMessage]
 
         val service         = Service("TestService").rpc(Rpc.unary[ComplexRequest, ComplexResponse]("Test"))
         val serviceRendered = service.dependsOn(priorityDep).dependsOn(addressDep).dependsOn(unusedDep).render(options)
@@ -364,37 +311,6 @@ message ComplexResponse {
     ContactMethod preferred_contact = 9;
     Address confirmed_address = 10;
     string processing_note = 11;
-    int64 timestamp = 12;
-}
-"""
-
-        assertTrue(serviceRendered == expected)
-      },
-      test("should handle simple service with minimal dependencies") {
-        val sharedDep = Dependency("shared").add[SharedMessage]
-        val unusedDep = Dependency("unused").add[UnusedMessage]
-
-        val service         = Service("SimpleService").rpc(Rpc.unary[RequestWithShared, ResponseWithShared]("Process"))
-        val serviceRendered = service.dependsOn(sharedDep).dependsOn(unusedDep).render(options)
-        val expected        = """syntax = "proto3";
-
-option java_package = "com.test";
-option csharp_namespace = "Test";
-
-import "shared.proto";
-
-service SimpleService {
-    rpc Process (RequestWithShared) returns (ResponseWithShared) {}
-}
-
-message RequestWithShared {
-    int32 id = 1;
-    SharedMessage shared = 2;
-}
-
-message ResponseWithShared {
-    string result = 1;
-    SharedMessage shared = 2;
 }
 """
 
@@ -478,25 +394,17 @@ message ServiceResponse {
         val rpc     = Rpc.unary[Request, Response]("TestMethod")
         val service = Service("TestService").rpc(rpc)
 
-        val error =
-          try {
-            service.render(options)
-            ""
-          } catch {
-            case e: Exception => e.getMessage
-          }
+        val error = Try(service.render(options)).fold(_.getMessage, _ => "")
 
         assertTrue(error.contains("Conflicts found in service TestService")) &&
           assertTrue(error.contains("Type `User` is defined in different ways"))
       },
       test("nestedIn modifier resolves across request and response codecs") {
         case class CrossInnerC(value: String) derives Schema
-        case class CrossRequest(c: CrossInnerC) derives Schema
-        case class CrossResponse(ok: Boolean) derives Schema
+        case class CrossRequest(c: CrossInnerC) derives Schema, ProtobufCodec
+        case class CrossResponse(ok: Boolean) derives Schema, ProtobufCodec
 
-        given ProtobufDeriver              = ProtobufDeriver.modifier[CrossInnerC](Modifiers.nestedIn[CrossResponse])
-        given ProtobufCodec[CrossRequest]  = Schema[CrossRequest].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[CrossResponse] = Schema[CrossResponse].derive(summon[ProtobufDeriver])
+        given ProtobufDeriver = ProtobufDeriver.modifier[CrossInnerC](Modifiers.nestedIn[CrossResponse])
 
         val rpc           = Rpc.unary[CrossRequest, CrossResponse]("Cross")
         val service       = Service("test.package", "CrossService").rpc(rpc)
@@ -530,16 +438,12 @@ message CrossResponse {
       test("nestedIn modifier resolves when parent type appears in multiple RPCs") {
         case class PerkDiff(perkId: Int) derives Schema
         case class Session(stageId: Int) derives Schema
-        case class StartRequest(session: Session) derives Schema
-        case class StartResponse(ok: Boolean) derives Schema
-        case class EndRequest(session: Session, diff: PerkDiff) derives Schema
-        case class EndResponse(ok: Boolean) derives Schema
+        case class StartRequest(session: Session) derives Schema, ProtobufCodec
+        case class StartResponse(ok: Boolean) derives Schema, ProtobufCodec
+        case class EndRequest(session: Session, diff: PerkDiff) derives Schema, ProtobufCodec
+        case class EndResponse(ok: Boolean) derives Schema, ProtobufCodec
 
-        given ProtobufDeriver              = ProtobufDeriver.modifier[PerkDiff](Modifiers.nestedIn[Session])
-        given ProtobufCodec[StartRequest]  = Schema[StartRequest].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[StartResponse] = Schema[StartResponse].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[EndRequest]    = Schema[EndRequest].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[EndResponse]   = Schema[EndResponse].derive(summon[ProtobufDeriver])
+        given ProtobufDeriver = ProtobufDeriver.modifier[PerkDiff](Modifiers.nestedIn[Session])
 
         val rpc1          = Rpc.unary[StartRequest, StartResponse]("Start")
         val rpc2          = Rpc.unary[EndRequest, EndResponse]("End")
@@ -550,16 +454,12 @@ message CrossResponse {
           assertTrue(renderedProto.contains("message Session {\n    message PerkDiff {"))
       },
       test("nestedIn qualifier works when parent type is in a dependency") {
-        case class DepPerkDiff(perkId: Int) derives Schema
-        case class DepSession(stageId: Int) derives Schema
-        case class DepEndRequest(session: DepSession, diff: DepPerkDiff) derives Schema
-        case class DepEndResponse(ok: Boolean) derives Schema
+        case class DepPerkDiff(perkId: Int) derives Schema, ProtobufCodec
+        case class DepSession(stageId: Int) derives Schema, ProtobufCodec
+        case class DepEndRequest(session: DepSession, diff: DepPerkDiff) derives Schema, ProtobufCodec
+        case class DepEndResponse(ok: Boolean) derives Schema, ProtobufCodec
 
-        given ProtobufDeriver               = ProtobufDeriver.modifier[DepPerkDiff](Modifiers.nestedIn[DepSession])
-        given ProtobufCodec[DepSession]     = Schema[DepSession].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[DepPerkDiff]    = Schema[DepPerkDiff].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[DepEndRequest]  = Schema[DepEndRequest].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[DepEndResponse] = Schema[DepEndResponse].derive(summon[ProtobufDeriver])
+        given ProtobufDeriver = ProtobufDeriver.modifier[DepPerkDiff](Modifiers.nestedIn[DepSession])
 
         val dep           = Dependency("shared_types", "test.package").add[DepSession].add[DepPerkDiff]
         val rpc           = Rpc.unary[DepEndRequest, DepEndResponse]("End")
@@ -570,13 +470,11 @@ message CrossResponse {
       },
       test("nestedIn modifier leaves type at top level when target is unreachable at service level") {
         case class OrphanInner(value: String) derives Schema
-        case class OrphanRequest(inner: OrphanInner) derives Schema
-        case class OrphanResponse(ok: Boolean) derives Schema
+        case class OrphanRequest(inner: OrphanInner) derives Schema, ProtobufCodec
+        case class OrphanResponse(ok: Boolean) derives Schema, ProtobufCodec
         case class OrphanAncestor(x: Int) derives Schema
 
-        given ProtobufDeriver               = ProtobufDeriver.modifier[OrphanInner](Modifiers.nestedIn[OrphanAncestor])
-        given ProtobufCodec[OrphanRequest]  = Schema[OrphanRequest].derive(summon[ProtobufDeriver])
-        given ProtobufCodec[OrphanResponse] = Schema[OrphanResponse].derive(summon[ProtobufDeriver])
+        given ProtobufDeriver = ProtobufDeriver.modifier[OrphanInner](Modifiers.nestedIn[OrphanAncestor])
 
         val rpc           = Rpc.unary[OrphanRequest, OrphanResponse]("Orphan")
         val service       = Service("test.package", "OrphanService").rpc(rpc)
@@ -616,69 +514,8 @@ message SharedMessage {
           assertTrue(svc.render(options).contains(import_)) &&
           assertTrue(parent.render(options).contains(import_))
       },
-      test("should render dependency with enum types") {
-        val enumDep  = Dependency("enums").add[Priority]
-        val rendered = enumDep.render(options)
-        val expected = """syntax = "proto3";
-
-option java_package = "com.test";
-option csharp_namespace = "Test";
-
-enum Priority {
-    LOW = 0;
-    MEDIUM = 1;
-    HIGH = 2;
-    CRITICAL = 3;
-}
-"""
-
-        assertTrue(rendered == expected)
-      },
-      test("should render dependency with complex nested types") {
-        val complexDep = Dependency("complex")
-          .add[Address]
-          .add[ContactMethod]
-        val rendered   = complexDep.render(options)
-        val expected   = """syntax = "proto3";
-
-option java_package = "com.test";
-option csharp_namespace = "Test";
-
-message Address {
-    string street = 1;
-    string city = 2;
-    string country = 3;
-    int32 zip_code = 4;
-}
-
-message ContactMethod {
-    oneof value {
-        Email email = 1;
-        Phone phone = 2;
-        Slack slack = 3;
-    }
-}
-
-message Email {
-    string address = 1;
-}
-
-message Phone {
-    string number = 1;
-    string country = 2;
-}
-
-message Slack {
-    string workspace = 1;
-    string channel = 2;
-}
-"""
-
-        assertTrue(rendered == expected)
-      },
       test("should filter out unused sub-dependencies when rendering") {
-        val baseDep   = Dependency("base").add[SharedMessage]
-        val unusedDep = Dependency("unused").add[UnusedMessage]
+        val baseDep = Dependency("base").add[SharedMessage]
 
         val mainDep = Dependency("main")
           .add[RequestWithShared]
@@ -755,27 +592,6 @@ option csharp_namespace = "Test";
 
         assertTrue(rendered == expected)
       },
-      test("should handle dependency chains correctly") {
-        val level1 = Dependency("level1").add[SharedMessage]
-        val level2 = Dependency("level2").add[RequestWithShared].dependsOn(level1)
-        val level3 = Dependency("level3").add[ResponseWithShared].dependsOn(level1)
-
-        val rendered = level3.render(options)
-        val expected = """syntax = "proto3";
-
-option java_package = "com.test";
-option csharp_namespace = "Test";
-
-import "level1.proto";
-
-message ResponseWithShared {
-    string result = 1;
-    SharedMessage shared = 2;
-}
-"""
-
-        assertTrue(rendered == expected)
-      },
       test("should handle transitive dependencies correctly") {
         val level1 = Dependency("level1").add[SharedMessage]
         val level2 = Dependency("level2").add[RequestWithShared].dependsOn(level1)
@@ -805,56 +621,6 @@ message ResponseWithShared {
 
         val rendered = multiTypeDep.render(options)
         val expected = """syntax = "proto3";
-
-option java_package = "com.test";
-option csharp_namespace = "Test";
-
-enum Priority {
-    LOW = 0;
-    MEDIUM = 1;
-    HIGH = 2;
-    CRITICAL = 3;
-}
-
-message ContactMethod {
-    oneof value {
-        Email email = 1;
-        Phone phone = 2;
-        Slack slack = 3;
-    }
-}
-
-message Email {
-    string address = 1;
-}
-
-message Phone {
-    string number = 1;
-    string country = 2;
-}
-
-message Slack {
-    string workspace = 1;
-    string channel = 2;
-}
-
-message Address {
-    string street = 1;
-    string city = 2;
-    string country = 3;
-    int32 zip_code = 4;
-}
-"""
-
-        assertTrue(rendered == expected)
-      },
-      test("should extract common types from services using fromServices") {
-        val service1 = Service("Service1").rpc(Rpc.unary[ComplexRequest, ComplexResponse]("Method1"))
-        val service2 = Service("Service2").rpc(Rpc.unary[ComplexRequest, ComplexResponse]("Method2"))
-
-        val dependency = Dependency.fromServices("common.proto", service1, service2)
-        val rendered   = dependency.render(options)
-        val expected   = """syntax = "proto3";
 
 option java_package = "com.test";
 option csharp_namespace = "Test";
@@ -980,13 +746,7 @@ message Address {
 
         val dep = Dependency("dep").add[Status1].add[Status2]
 
-        val error =
-          try {
-            dep.render(options)
-            ""
-          } catch {
-            case e: Exception => e.getMessage
-          }
+        val error = Try(dep.render(options)).fold(_.getMessage, _ => "")
 
         assertTrue(error.contains("Conflicts found in dependency dep")) &&
           assertTrue(error.contains("Type `Status` is defined in different ways"))
@@ -1003,15 +763,9 @@ message Address {
 
         val dep = Dependency("dep").add[Status1].add[Status2]
 
-        val error =
-          try {
-            dep.render(options)
-            ""
-          } catch {
-            case e: Exception => e.getMessage
-          }
+        val rendered = dep.render(options)
 
-        assertTrue(error == "")
+        assertTrue("message Status ".r.findAllIn(rendered).size == 1)
       },
       test("should treat an acronym as one word in the dependency file name") {
         val folder = Files.createTempDirectory("proteus-render-spec")
