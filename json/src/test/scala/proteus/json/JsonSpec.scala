@@ -363,6 +363,16 @@ object JsonSpec extends ZIOSpecDefault {
 
         assertTrue(result == """{"a":1}""")
       },
+      test("toJson omits a null inline oneof") {
+        enum Choice derives Schema {
+          case Number(value: Int)
+          case Text(value: String)
+        }
+        case class A(id: Int, choice: Choice) derives Schema, ProtobufCodec
+        given ProtobufDeriver = ProtobufDeriver.modifier[Choice](oneOf(OneOfFlag.Inline))
+
+        assertTrue(A(1, null).asJson.noSpaces == """{"id":1}""")
+      },
       test("toJson handles complex nested structure") {
         case class Address(street: String, city: String, zip: Option[String]) derives ProtobufCodec
         case class Contact(email: String, phones: List[String]) derives ProtobufCodec

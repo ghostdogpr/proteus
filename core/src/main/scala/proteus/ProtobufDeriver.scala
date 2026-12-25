@@ -289,7 +289,7 @@ case class ProtobufDeriver private (
                 fieldId,
                 instance,
                 register,
-                field.value.getDefaultValue.getOrElse(getDefaultValue(using instance)),
+                field.value.getDefaultValue.getOrElse(getFieldDefaultValue(instance)),
                 getComment(field.modifiers),
                 isDeprecated(field.modifiers)
               )
@@ -564,8 +564,8 @@ case class ProtobufDeriver private (
           ProtobufCodec.Message(
             if (mapInProto) "" else s"${getTypeName(key.typeId, Nil)}${getTypeName(value.typeId, Nil)}Entry",
             IArray(
-              SimpleField("key", 1, keyInstance, keyRegister, key.getDefaultValue.getOrElse(getDefaultValue(using keyInstance)), None),
-              SimpleField("value", 2, valueInstance, valueRegister, value.getDefaultValue.getOrElse(getDefaultValue(using valueInstance)), None)
+              SimpleField("key", 1, keyInstance, keyRegister, key.getDefaultValue.getOrElse(getFieldDefaultValue(keyInstance)), None),
+              SimpleField("value", 2, valueInstance, valueRegister, value.getDefaultValue.getOrElse(getFieldDefaultValue(valueInstance)), None)
             ),
             constructor,
             deconstructor,
@@ -697,6 +697,10 @@ case class ProtobufDeriver private (
       case _                         => schema
     }
 
+  private def getFieldDefaultValue[A](codec: ProtobufCodec[A]): A =
+    try getDefaultValue(using codec)
+    catch { case NoDefaultValueException => null.asInstanceOf[A] }
+
   private def getDefaultValue[A](using codec: ProtobufCodec[A]): A =
     codec match {
       case ProtobufCodec.Primitive(primitiveType)                                =>
@@ -731,8 +735,8 @@ case class ProtobufDeriver private (
       case ProtobufCodec.Transform(from, _, codec)                               =>
         try from(getDefaultValue(using codec))
         catch { case _: Exception => null.asInstanceOf[A] }
-      case c: ProtobufCodec.RecursiveMessage[A]                                  =>
-        getDefaultValue(using c.codec)
+      case ProtobufCodec.RecursiveMessage(thunk)                                 =>
+        getDefaultValue(using Option(thunk()).getOrElse(throw NoDefaultValueException))
       case ProtobufCodec.Bytes                                                   =>
         Array.empty[Byte]
     }

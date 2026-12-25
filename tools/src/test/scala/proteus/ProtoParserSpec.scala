@@ -442,6 +442,14 @@ object ProtoParserSpec extends ZIOSpecDefault {
           )
         )
       },
+      test("message values without a colon and adjacent string literals") {
+        def parse(value: String) = ProtoParser.parse(s"syntax = \"proto3\"; message M { int32 a = 1 [(x) = $value]; }")
+
+        assertTrue(
+          parse("{ inner { b: \"foo\" 'bar' } list [{ c: 2 }] }") == parse("{ inner: { b: \"foobar\" } list: [{ c: 2 }] }"),
+          parse("{ inner { b: 1 } }").isRight
+        )
+      },
       test("list-valued and negative float option values") {
         val input = """syntax = "proto3";
                       |
@@ -1481,6 +1489,12 @@ object ProtoParserSpec extends ZIOSpecDefault {
             m.elements.head.asInstanceOf[MessageElement.FieldElement].field
           }.head == Field(Type.RefType("optionalValue"), "value", 1, optional = false, comment = None)
         )
+      },
+      test("enum value named optionFoo") {
+        val result = ProtoParser.parse("syntax = \"proto3\"; enum E { optionFoo = 0; }")
+        val values = result.map(_.statements.collect { case Statement.TopLevelStatement(TopLevelDef.EnumDef(e)) => e.values.map(_.name) })
+
+        assertTrue(values == Right(List(List("optionFoo"))))
       },
       test("type named streamData in rpc context") {
         val input = """syntax = "proto3";

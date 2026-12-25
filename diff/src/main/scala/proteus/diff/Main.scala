@@ -130,5 +130,5 @@ object Main {
     } else if (args.contains("-h") || args.contains("--help") || args.isEmpty) {
       println(helpText)
       sys.exit(0)
-    } else ParserForMethods(this).runOrExit(args.toIndexedSeq): Unit
+    } else ParserForMethods(this).runEither(args.toIndexedSeq).fold(fail, identity): Unit
 }
