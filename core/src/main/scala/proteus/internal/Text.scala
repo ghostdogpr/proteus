@@ -17,16 +17,8 @@ private[proteus] object Text {
 
   def many(texts: List[Text]): Many = Many(texts)
 
-  def intersperse(m: Many, sep: Text): Text = {
-    val buf  = List.newBuilder[Text]
-    var rest = m.texts
-    while (rest.nonEmpty) {
-      buf += rest.head
-      rest = rest.tail
-      if (rest.nonEmpty) buf += sep
-    }
-    many(buf.result())
-  }
+  def intersperse(m: Many, sep: Text): Text =
+    many(m.texts.flatMap(List(sep, _)).drop(1))
 
   def maybe(text: Option[Text]): Text.Many = Many(text.toList)
 

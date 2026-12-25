@@ -20,42 +20,31 @@ enum Resolved {
 
 object ProtoFiles {
 
-  def loadFile(path: Path): Either[String, CompilationUnit] =
-    if (!Files.exists(path)) Left(s"File not found: $path")
-    else if (Files.isDirectory(path)) Left(s"Expected a file, got a directory: $path")
-    else {
-      val content = new String(Files.readAllBytes(path), StandardCharsets.UTF_8)
-      ProtoParser.parse(content).left.map(err => s"$path: $err")
+  def loadFile(path: Path): Either[String, CompilationUnit] = {
+    val content = new String(Files.readAllBytes(path), StandardCharsets.UTF_8)
+    ProtoParser.parse(content).left.map(err => s"$path: $err")
+  }
+
+  def loadDirectory(root: Path): Either[String, Map[String, CompilationUnit]] = {
+    val protoFiles = Files
+      .walk(root)
+      .iterator()
+      .asScala
+      .filter(p => Files.isRegularFile(p) && p.getFileName.toString.endsWith(".proto"))
+      .toList
+      .sorted
+
+    val results: List[(String, Either[String, CompilationUnit])] = protoFiles.map { p =>
+      val rel = root.relativize(p).toString
+      rel -> loadFile(p)
     }
 
-  def loadDirectory(root: Path): Either[String, Map[String, CompilationUnit]] =
-    if (!Files.exists(root)) Left(s"Directory not found: $root")
-    else if (!Files.isDirectory(root)) Left(s"Expected a directory, got a file: $root")
-    else {
-      val protoFiles = Files
-        .walk(root)
-        .iterator()
-        .asScala
-        .filter(p => Files.isRegularFile(p) && p.getFileName.toString.endsWith(".proto"))
-        .toList
-        .sorted
+    val errors = results.collect { case (_, Left(err)) => err }
+    val parsed = results.collect { case (rel, Right(unit)) => rel -> unit }.toMap
 
-      val results: List[(String, Either[String, CompilationUnit])] = protoFiles.map { p =>
-        val rel = root.relativize(p).toString
-        rel -> loadFile(p)
-      }
-
-      val errors = results.collect { case (_, Left(err)) => err }
-      val parsed = results.collect { case (rel, Right(unit)) => rel -> unit }.toMap
-
-      if (errors.nonEmpty) Left(errors.mkString("\n"))
-      else Right(parsed)
-    }
-
-  def load(path: Path): Either[String, Map[String, CompilationUnit]] =
-    if (!Files.exists(path)) Left(s"Path not found: $path")
-    else if (Files.isDirectory(path)) loadDirectory(path)
-    else loadFile(path).map(unit => Map(path.getFileName.toString -> unit))
+    if (errors.nonEmpty) Left(errors.mkString("\n"))
+    else Right(parsed)
+  }
 
   /**
     * Resolves both sides of a comparison. A git ref is read from the directory given on the other side,
@@ -67,7 +56,7 @@ object ProtoFiles {
       n <- resolve(`new`, directory(old))
     } yield (o, n)
 
-  def resolve(arg: String, refDir: Option[Path] = None): Either[String, Resolved] =
+  private def resolve(arg: String, refDir: Option[Path]): Either[String, Resolved] =
     if (arg.startsWith("git:")) resolveRef(arg.stripPrefix("git:"), explicit = true, refDir)
     else {
       val path = Paths.get(arg)

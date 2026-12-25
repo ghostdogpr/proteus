@@ -48,16 +48,12 @@ object ProtoParser {
   private val Proto3MaxFieldNumber: Int           = 536870911
   private val ProtoReservedFieldNumberStart: Long = 19000L
   private val ProtoReservedFieldNumberEnd: Long   = 19999L
-  private val Proto3MaxFieldNumberLong: Long      = Proto3MaxFieldNumber.toLong
-  private val Int32MinValue: Long                 = Int.MinValue.toLong
-  private val Int32MaxValue: Long                 = Int.MaxValue.toLong
 
   private def whitespace[$: P]: P[Unit]      = P(CharsWhileIn(" \t\r\n", 0))
   private def lineComment[$: P]: P[String]   = P("//" ~ CharsWhile(_ != '\n', 0).! ~ ("\n" | End))
   private def inlineComment[$: P]: P[String] = P(CharsWhileIn(" \t", 0) ~ lineComment)
   private def blockComment[$: P]: P[String]  = P("/*" ~ (!"*/" ~ AnyChar).rep.! ~ "*/")
   private def comment[$: P]: P[String]       = P(lineComment | blockComment)
-  private def padding[$: P]: P[Unit]         = whitespace
   private def ws[$: P]: P[Unit]              = P((CharsWhileIn(" \t\r\n") | comment.map(_ => ())).rep)
 
   private def commentBlock[$: P]: P[Option[String]] =
@@ -73,12 +69,7 @@ object ProtoParser {
       raw.trim
 
   private def mergeComments(preComment: Option[String], inlineComment: Option[String]): Option[String] =
-    (preComment, inlineComment.map(_.trim)) match {
-      case (Some(pre), Some(inline)) => Some(s"$pre\n$inline")
-      case (Some(pre), None)         => Some(pre)
-      case (None, Some(inline))      => Some(inline)
-      case (None, None)              => None
-    }
+    (preComment ++ inlineComment.map(_.trim)).reduceOption((pre, inline) => s"$pre\n$inline")
 
   private def letter[$: P]: P[Unit]             = P(CharIn("a-zA-Z"))
   private def decimalDigit[$: P]: P[Unit]       = P(CharIn("0-9"))
@@ -89,28 +80,21 @@ object ProtoParser {
   private def semi[$: P]: P[Unit]               = P(ws ~ ";")
   private def emptyStatement[$: P]: P[Unit]     = P(";")
 
-  private def toLongLiteral(negative: Boolean, digits: String, radix: Int): Option[Long] = {
-    val magnitude = BigInt(digits, radix)
-    val value     = if (negative) -magnitude else magnitude
-    if (value >= BigInt(Long.MinValue) && value <= BigInt(Long.MaxValue)) Some(value.toLong) else None
-  }
-
   private def intLit[$: P]: P[Long] = P(
     "-".!.? ~ (
       ("0" ~ CharIn("xX") ~ CharsWhileIn("0-9a-fA-F").!).map(s => (s, 16)) |
         ("0" ~ CharsWhileIn("0-7")).!.map(s => (s, 8)) |
         CharsWhileIn("0-9").!.map(s => (s, 10))
     )
-  ).map { case (sign, (digits, radix)) => toLongLiteral(sign.isDefined, digits, radix) }
-    .filter(_.isDefined)
-    .map(_.get)
+  ).map { case (sign, (digits, radix)) => if (sign.isDefined) -BigInt(digits, radix) else BigInt(digits, radix) }
+    .filter(_.isValidLong)
+    .map(_.toLong)
 
-  private def int32Lit[$: P]: P[Int] =
-    intLit.filter(n => n >= Int32MinValue && n <= Int32MaxValue).map(_.toInt)
+  private def int32Lit[$: P]: P[Int] = intLit.filter(_.isValidInt).map(_.toInt)
 
   private def isValidFieldNumber(number: Long): Boolean =
     number >= Proto3MinFieldNumber &&
-      number <= Proto3MaxFieldNumberLong &&
+      number <= Proto3MaxFieldNumber &&
       (number < ProtoReservedFieldNumberStart || number > ProtoReservedFieldNumberEnd)
 
   private def fieldNumber[$: P]: P[Int] =
@@ -244,34 +228,29 @@ object ProtoParser {
     ws ~ keyword("option") ~ ws ~ optionValuePair ~ semi
   )
 
-  private def repeatedField[$: P]: P[Field] = P(
-    keyword("repeated") ~ ws ~ fieldType ~ ws ~ ident ~ ws ~ "=" ~ ws ~ fieldNumber ~ ws ~ inlineOptions ~ semi
+  private def fieldDecl[$: P]: P[Field] = P(
+    fieldType ~ ws ~ ident ~ ws ~ "=" ~ ws ~ fieldNumber ~ ws ~ inlineOptions ~ semi
   ).map { case (ty, name, number, opts) =>
-    Field(Type.ListType(ty), name, number, optional = false, comment = None, options = opts)
+    Field(ty, name, number, optional = false, comment = None, options = opts)
   }
 
-  private def singularField[$: P]: P[Field] = P(
-    keyword("optional").!.?.map(_.isDefined) ~ ws ~ fieldType ~ ws ~ ident ~ ws ~ "=" ~ ws ~ fieldNumber ~ ws ~ inlineOptions ~ semi
-  ).map { case (opt, ty, name, number, opts) =>
-    Field(ty, name, number, optional = opt, comment = None, options = opts)
+  private def repeatedField[$: P]: P[Field] =
+    P(keyword("repeated") ~ ws ~ fieldDecl).map(f => f.copy(ty = Type.ListType(f.ty)))
+
+  private def singularField[$: P]: P[Field] =
+    P(keyword("optional").!.?.map(_.isDefined) ~ ws ~ fieldDecl).map { case (opt, f) => f.copy(optional = opt) }
+
+  private def commented[$: P](decl: => P[Field]): P[Field] = P(
+    commentBlock ~ ws ~ decl ~ inlineComment.?
+  ).map { case (preComment, f, maybeInlineComment) =>
+    f.copy(comment = mergeComments(preComment, maybeInlineComment))
   }
 
-  private def field[$: P]: P[Field] = P(
-    commentBlock ~ ws ~ (repeatedField | singularField) ~ inlineComment.?
-  ).map { case (preComment, parsedField, maybeInlineComment) =>
-    parsedField.copy(comment = mergeComments(preComment, maybeInlineComment))
-  }
-
-  private def oneOfField[$: P]: P[Field] = P(
-    commentBlock ~ ws ~
-      fieldType ~ ws ~ ident ~ ws ~ "=" ~ ws ~ fieldNumber ~ ws ~ inlineOptions ~ semi
-      ~ inlineComment.?
-  ).map { case (preComment, ty, name, number, opts, maybeInlineComment) =>
-    Field(ty, name, number, optional = false, comment = mergeComments(preComment, maybeInlineComment), options = opts)
-  }
+  private def field[$: P]: P[Field]      = commented(repeatedField | singularField)
+  private def oneOfField[$: P]: P[Field] = commented(fieldDecl)
 
   private def oneOfBody[$: P]: P[(List[OptionValue], List[Field])] = P(
-    (padding ~ (emptyStatement.map(_ => Left(None)) | optionStatement.map(o => Left(Some(o))) | oneOfField.map(f => Right(f)))).rep
+    (whitespace ~ (emptyStatement.map(_ => Left(None)) | optionStatement.map(o => Left(Some(o))) | oneOfField.map(f => Right(f)))).rep
   ).map { elements =>
     val opts   = List.newBuilder[OptionValue]
     val fields = List.newBuilder[Field]
@@ -289,31 +268,8 @@ object ProtoParser {
     OneOf(name, fields, comment = comment, options = options)
   }
 
-  private def reservedRange[$: P]: P[Reserved] = P(
-    fieldNumber ~ (ws ~ "to" ~ ws ~ (keyword("max").map(_ => Proto3MaxFieldNumber) | fieldNumber)).?
-  ).map {
-    case (start, Some(end)) => Reserved.Range(start, end)
-    case (n, None)          => Reserved.Number(n)
-  }.filter {
-    case Reserved.Range(start, end) => start <= end
-    case Reserved.Number(_)         => true
-    case Reserved.Name(_)           => true
-  }
-
-  private def reservedNames[$: P]: P[List[Reserved]] = P(
-    strLit.rep(1, sep = ws ~ "," ~ ws)
-  ).map(_.toList.map(Reserved.Name(_)))
-
-  private def reservedNumbers[$: P]: P[List[Reserved]] = P(
-    reservedRange.rep(1, sep = ws ~ "," ~ ws)
-  ).map(_.toList)
-
-  private def reserved[$: P]: P[List[Reserved]] = P(
-    commentBlock ~ ws ~ "reserved" ~ ws ~ (reservedNames | reservedNumbers) ~ semi
-  ).map { case (_, res) => res }
-
-  private def enumReservedRange[$: P]: P[Reserved] = P(
-    int32Lit ~ (ws ~ "to" ~ ws ~ (keyword("max").map(_ => Int.MaxValue) | int32Lit)).?
+  private def reservedRange[$: P](number: => P[Int], max: Int): P[Reserved] = P(
+    number ~ (ws ~ "to" ~ ws ~ (keyword("max").map(_ => max) | number)).?
   ).map {
     case (start, Some(end)) => Reserved.Range(start, end)
     case (n, None)          => Reserved.Number(n)
@@ -322,12 +278,16 @@ object ProtoParser {
     case _                          => true
   }
 
-  private def enumReservedNumbers[$: P]: P[List[Reserved]] = P(
-    enumReservedRange.rep(1, sep = ws ~ "," ~ ws)
+  private def reservedNames[$: P]: P[List[Reserved]] = P(
+    strLit.rep(1, sep = ws ~ "," ~ ws)
+  ).map(_.toList.map(Reserved.Name(_)))
+
+  private def reservedNumbers[$: P](number: => P[Int], max: Int): P[List[Reserved]] = P(
+    reservedRange(number, max).rep(1, sep = ws ~ "," ~ ws)
   ).map(_.toList)
 
-  private def enumReserved[$: P]: P[List[Reserved]] = P(
-    commentBlock ~ ws ~ "reserved" ~ ws ~ (reservedNames | enumReservedNumbers) ~ semi
+  private def reserved[$: P](number: => P[Int], max: Int): P[List[Reserved]] = P(
+    commentBlock ~ ws ~ "reserved" ~ ws ~ (reservedNames | reservedNumbers(number, max)) ~ semi
   ).map { case (_, res) => res }
 
   private def enumField[$: P]: P[EnumValue] = P(
@@ -340,10 +300,10 @@ object ProtoParser {
   private type EnumBodyElement = Option[Either[Either[OptionValue, List[Reserved]], EnumValue]]
 
   private def enumBody[$: P]: P[(List[OptionValue], List[Reserved], List[EnumValue])] = P(
-    (padding ~ (
+    (whitespace ~ (
       emptyStatement.map(_ => None: EnumBodyElement) |
         optionStatement.map(o => Some(Left(Left(o))): EnumBodyElement) |
-        enumReserved.map(r => Some(Left(Right(r))): EnumBodyElement) |
+        reserved(int32Lit, Int.MaxValue).map(r => Some(Left(Right(r))): EnumBodyElement) |
         enumField.map(v => Some(Right(v)): EnumBodyElement)
     )).rep
   ).map { elements =>
@@ -366,7 +326,7 @@ object ProtoParser {
   }
 
   private def messageElement[$: P]: P[Either[List[Reserved], MessageElement]] = P(
-    reserved.map(Left(_)) |
+    reserved(fieldNumber, Proto3MaxFieldNumber).map(Left(_)) |
       oneOf.map(o => Right(MessageElement.OneOfElement(o))) |
       messageDef.map(m => Right(MessageElement.NestedMessageElement(m.copy(placement = Placement.Nested)))) |
       enumDef.map(e => Right(MessageElement.NestedEnumElement(e.copy(placement = Placement.Nested)))) |
@@ -376,7 +336,7 @@ object ProtoParser {
   private type MessageBodyElement = Option[Either[OptionValue, Either[List[Reserved], MessageElement]]]
 
   private def messageBody[$: P]: P[(List[OptionValue], List[Reserved], List[MessageElement])] = P(
-    (padding ~ (
+    (whitespace ~ (
       emptyStatement.map(_ => None: MessageBodyElement) |
         optionStatement.map(o => Some(Left(o)): MessageBodyElement) |
         messageElement.map(e => Some(Right(e)): MessageBodyElement)
@@ -425,7 +385,7 @@ object ProtoParser {
   }
 
   private def serviceBody[$: P]: P[(List[OptionValue], List[Rpc])] = P(
-    (padding ~ (optionStatement.map(o => Left(o)) | emptyStatement.map(_ => Right(None)) | rpcDef.map(r => Right(Some(r))))).rep
+    (whitespace ~ (optionStatement.map(o => Left(o)) | emptyStatement.map(_ => Right(None)) | rpcDef.map(r => Right(Some(r))))).rep
   ).map { elements =>
     val opts = List.newBuilder[OptionValue]
     val rpcs = List.newBuilder[Rpc]
@@ -457,9 +417,8 @@ object ProtoParser {
     Statement.ImportStatement(path, modifier)
   }
 
-  private def topLevelOption[$: P]: P[TopLevelOption] = P(
-    ws ~ "option" ~ ws ~ optionName ~ ws ~ "=" ~ ws ~ optionVal ~ semi
-  ).map { case (name, value) => TopLevelOption(name, value) }
+  private def topLevelOption[$: P]: P[TopLevelOption] =
+    optionStatement.map(o => TopLevelOption(o.name, o.value))
 
   private def topLevelDef[$: P]: P[TopLevelDef] = P(
     messageDef.map(TopLevelDef.MessageDef(_)) |
@@ -483,14 +442,14 @@ object ProtoParser {
   )
 
   private def compilationUnit[$: P]: P[CompilationUnit] = P(
-    ws ~ syntaxStatement.?.map(_ => ()) ~ (padding ~ topLevelElement).rep ~ ws ~ End
+    ws ~ syntaxStatement.?.map(_ => ()) ~ (whitespace ~ topLevelElement).rep ~ ws ~ End
   ).filter(_.count { case Some(Left(_)) => true; case _ => false } <= 1).map { elements =>
     var pkg       = Option.empty[String]
     val imports   = List.newBuilder[Statement]
     val options   = List.newBuilder[TopLevelOption]
     val topLevels = List.newBuilder[Statement]
     elements.foreach {
-      case Some(Left(p))               => if (pkg.isEmpty) pkg = Some(p)
+      case Some(Left(p))               => pkg = Some(p)
       case Some(Right(Left(Left(i))))  => imports += i
       case Some(Right(Left(Right(o)))) => options += o
       case Some(Right(Right(tld)))     => topLevels += Statement.TopLevelStatement(tld)

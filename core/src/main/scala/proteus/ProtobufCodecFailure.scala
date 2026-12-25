@@ -13,21 +13,12 @@ sealed abstract class ProtobufCodecFailure private[proteus] (val operation: Stri
   final private[proteus] def prepend(segment: String): Unit =
     segments.addFirst(segment)
 
-  final private def pathString(separator: String = " > "): String =
-    if (segments.isEmpty) "<root>"
-    else {
-      val it = segments.iterator()
-      val sb = new StringBuilder(it.next())
-      while (it.hasNext) {
-        sb.append(separator)
-        sb.append(it.next())
-      }
-      sb.toString()
-    }
+  final private def pathString: String =
+    if (segments.isEmpty) "<root>" else segments.toArray.mkString(" > ")
 
   final override def getMessage: String = {
     val causeMsg = Option(getCause).flatMap(c => Option(c.getMessage)).getOrElse("unknown")
-    s"Protobuf $operation failed at ${pathString()}: $causeMsg"
+    s"Protobuf $operation failed at $pathString: $causeMsg"
   }
 }
 

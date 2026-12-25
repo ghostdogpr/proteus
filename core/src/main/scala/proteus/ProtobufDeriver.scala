@@ -559,7 +559,8 @@ case class ProtobufDeriver private (
     }
     D.instance(key.metadata).flatMap { keyInstance =>
       D.instance(value.metadata).map { valueInstance =>
-        val mapInProto = isValidKeyType(keyInstance) && isValidValueTypeForMap(valueInstance)
+        val mapInProto =
+          isValidKeyType(keyInstance) && !ProtobufCodec.isOptional(using valueInstance) && !ProtobufCodec.isRepeated(using valueInstance)
         ProtobufCodec.RepeatedMap[M, K, V](
           ProtobufCodec.Message(
             if (mapInProto) "" else s"${getTypeName(key.typeId, Nil)}${getTypeName(value.typeId, Nil)}Entry",
@@ -757,15 +758,6 @@ case class ProtobufDeriver private (
         }
       case ProtobufCodec.Transform(_, _, codec)   => isValidKeyType(codec)
       case _                                      => false
-    }
-
-  private def isValidValueTypeForMap[A](codec: ProtobufCodec[A]): Boolean =
-    codec match {
-      case _: ProtobufCodec.Optional[_]          => false // Optional values require repeated entry format
-      case _: ProtobufCodec.Repeated[_, _]       => false // Repeated values require repeated entry format
-      case _: ProtobufCodec.RepeatedMap[_, _, _] => false // Map values require repeated entry format
-      case ProtobufCodec.Transform(_, _, codec)  => isValidValueTypeForMap(codec)
-      case _                                     => true
     }
 
   private object NoDefaultValueException extends Exception with NoStackTrace

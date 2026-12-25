@@ -55,9 +55,11 @@ enum Change {
   case CommentRemoved(path: List[String], element: String)
   case CommentChanged(path: List[String], element: String)
 
-  override def toString: String = {
-    val prefix = if (path.isEmpty) "" else path.mkString(".") + ": "
-    prefix + (this match {
+  override def toString: String =
+    if (path.isEmpty) message else path.mkString(".") + ": " + message
+
+  private[proteus] def message: String =
+    this match {
       case PackageChanged(_, oldName, newName)                   => s"package changed from ${oldName.getOrElse("<none>")} to ${newName.getOrElse("<none>")}"
       case FileAdded(_)                                          => "file added"
       case FileRemoved(_)                                        => "file removed"
@@ -109,6 +111,5 @@ enum Change {
       case CommentAdded(_, element)                              => s"comment added on '$element'"
       case CommentRemoved(_, element)                            => s"comment removed on '$element'"
       case CommentChanged(_, element)                            => s"comment changed on '$element'"
-    })
-  }
+    }
 }

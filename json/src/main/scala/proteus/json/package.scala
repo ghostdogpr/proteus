@@ -38,7 +38,7 @@ object Registry {
 /**
   * Options that affect the way protobuf codecs are encoded to json.
   *
-  * @param formatMapEntriesAsKeyValuePairs by default, map entries are encoded as an array of key-value pairs. If this option is set to true, the map entries will be encoded as an array of objects with a `key` and `value` field.
+  * @param formatMapEntriesAsKeyValuePairs by default, map entries are encoded as an array of objects where the key is used as the field name. If this option is set to true, map entries are encoded as an array of objects with explicit `key` and `value` fields.
   */
 case class Options(formatMapEntriesAsKeyValuePairs: Boolean = false)
 
@@ -73,8 +73,8 @@ implicit def jsonWriterCodec[A](using codec: ProtobufCodec[A], registry: Registr
                       case _: PrimitiveType.Long    => Json.fromLong(b)
                       case _: PrimitiveType.Boolean => Json.fromBoolean(b)
                       case _: PrimitiveType.String  => Json.fromString(b)
-                      case _: PrimitiveType.Double  => encodeDouble(b)
-                      case _: PrimitiveType.Float   => encodeFloat(b)
+                      case _: PrimitiveType.Double  => Json.fromDoubleOrString(b)
+                      case _: PrimitiveType.Float   => Json.fromFloatOrString(b)
                       case _                        => throw new ProteusException(s"Unsupported primitive type: ${c.primitiveType}")
                     }
                   case c: Enum[_]              => Json.fromString(c.namesByValue(b))
@@ -138,13 +138,3 @@ implicit def jsonWriterCodec[A](using codec: ProtobufCodec[A], registry: Registr
         loop(a, codec, RegisterOffset.Zero)
       }
   }
-
-private def encodeDouble(value: Double): Json =
-  if (value.isNaN) Json.fromString("NaN")
-  else if (value.isInfinity) Json.fromString(if (value > 0) "Infinity" else "-Infinity")
-  else Json.fromDoubleOrNull(value)
-
-private def encodeFloat(value: Float): Json =
-  if (value.isNaN) Json.fromString("NaN")
-  else if (value.isInfinity) Json.fromString(if (value > 0) "Infinity" else "-Infinity")
-  else Json.fromFloatOrNull(value)

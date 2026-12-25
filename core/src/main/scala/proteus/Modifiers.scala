@@ -33,14 +33,13 @@ object Modifiers {
   /**
     * A modifier to nest a type inside a specific ancestor message `A`, rather than its direct parent.
     * The target name is resolved at rendering time against the actual rendered name of `A`, so `rename` on `A` is honored.
-    * If the target is not among the types visible to the service or dependency being rendered, an error is raised at render time.
     *
     * ```scala
     * case class C(i: Int)
     * case class B(c: C)
     * case class A(b: B)
     *
-    * val deriver = ProtobufDeriver.default.modifier[C](Modifiers.nestedIn[A])
+    * val deriver = ProtobufDeriver.modifier[C](Modifiers.nestedIn[A])
     * ```
     */
   inline def nestedIn[A](using typeId: TypeId[A]): Modifier.Reflect =

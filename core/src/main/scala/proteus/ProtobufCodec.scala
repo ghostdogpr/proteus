@@ -266,16 +266,7 @@ object ProtobufCodec {
         ProtoIR.MessageElement.FieldElement(field)
       }
 
-      private[proteus] val useBuilder: Boolean = {
-        def loop[A](codec: ProtobufCodec[A]): Boolean =
-          codec match {
-            case _: Repeated[_, _]       => true
-            case _: RepeatedMap[_, _, _] => true
-            case Transform(_, _, codec)  => loop(codec)
-            case _                       => false
-          }
-        loop(codec)
-      }
+      private[proteus] val useBuilder: Boolean = isRepeated(using codec)
 
       private[proteus] val jsonName: String = proteus.internal.toCamelCase(name)
     }
@@ -296,24 +287,7 @@ object ProtobufCodec {
         * Converts the message field to its protobuf IR representation.
         */
       def toProtoIR: ProtoIR.MessageElement.OneOfElement = {
-        val fields = cases
-          .flatMap {
-            case field: SimpleField[?]   =>
-              val opts = ProtoIR.OptionValue.deprecatedOpts(field.deprecated)
-              Some(
-                ProtoIR.Field(
-                  toProtoType(field.codec),
-                  field.name,
-                  field.id,
-                  optional = isOptional(using field.codec),
-                  comment = field.comment,
-                  options = opts
-                )
-              )
-            case field: ExcludedField[?] => None
-          }
-          .toList
-          .sortBy(_.number)
+        val fields = cases.toList.collect { case field: SimpleField[?] => field.toProtoIR.field }.sortBy(_.number)
         ProtoIR.MessageElement.OneOfElement(ProtoIR.OneOf(name, fields, comment))
       }
     }

@@ -91,7 +91,7 @@ object Report {
     )
 
   private def markdownLine(ch: Change, sev: Severity): String =
-    s"${sevEmoji(sev)} **${ch.productPrefix}** — ${renderChangeNoPrefix(ch)}"
+    s"${sevEmoji(sev)} **${ch.productPrefix}** — ${ch.message}"
 
   private def sevEmoji(sev: Severity): String = sev match {
     case Severity.Error   => "🔴"
@@ -100,11 +100,7 @@ object Report {
   }
 
   private def sevPlural(sev: Severity, n: Int): String = {
-    val base = sev match {
-      case Severity.Error   => "error"
-      case Severity.Warning => "warning"
-      case Severity.Info    => "info"
-    }
+    val base = sev.toString.toLowerCase
     if (sev == Severity.Info || n == 1) base else base + "s"
   }
 
@@ -131,7 +127,7 @@ object Report {
     c: Colors
   ): Unit = {
     def line(ch: Change, sev: Severity, extraIndent: String): Unit =
-      sb.append(s"$indent$extraIndent${sevLabel(sev, c)} [${ch.productPrefix}] ${renderChangeNoPrefix(ch)}\n")
+      sb.append(s"$indent$extraIndent${sevLabel(sev, c)} [${ch.productPrefix}] ${ch.message}\n")
     forEachGroup(changes, mode, overrides, stripFile)(
       onFileLevel = (ch, sev) => line(ch, sev, ""),
       onGroupHeader = (group, n) => sb.append(s"$indent${c.bold}$group${c.reset} ($n)\n"),
@@ -205,12 +201,6 @@ object Report {
       case EnumValueRenamed(_, num, n, _)        => (num, n)
       case _                                     => (Int.MaxValue, ch.toString)
     }
-  }
-
-  private def renderChangeNoPrefix(ch: Change): String = {
-    val s      = ch.toString
-    val prefix = ch.path.mkString(".") + ": "
-    if (s.startsWith(prefix)) s.substring(prefix.length) else s
   }
 
   private def sevLabel(sev: Severity, c: Colors): String = sev match {

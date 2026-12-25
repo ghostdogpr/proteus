@@ -11,10 +11,10 @@ private[proteus] object Renderer {
       statement(s"""syntax = "proto3""""),
       emptyLine,
       maybe(
-        compilationUnit.packageName.map(packageName => many(renderPackageName(packageName), emptyLine))
+        compilationUnit.packageName.map(packageName => many(statement(s"package $packageName"), emptyLine))
       ),
       many(
-        compilationUnit.options.map(renderOption) ++
+        compilationUnit.options.map(o => renderOptionStatement(o.name, o.value)) ++
           compilationUnit.options.headOption.toList.map(_ => emptyLine)
       ),
       intersperse(
@@ -53,12 +53,6 @@ private[proteus] object Renderer {
       case None                        => line(baseLine)
     }
 
-  private def renderPackageName(packageName: String): Text =
-    statement(s"package $packageName")
-
-  private def renderOption(opt: TopLevelOption): Text =
-    renderOptionStatement(opt.name, opt.value)
-
   private def renderOptionValCompact(v: OptionVal): String = v match {
     case OptionVal.Identifier(value)                      => value
     case OptionVal.IntLit(value)                          => value.toString
@@ -68,10 +62,8 @@ private[proteus] object Renderer {
     case OptionVal.MessageValue(fields) if fields.isEmpty => "{}"
     case OptionVal.MessageValue(fields)                   =>
       fields.map { case (k, v) => s"$k: ${renderOptionValCompact(v)}" }.mkString("{ ", ", ", " }")
-    case OptionVal.ScalarList(values)                     =>
-      values.map(renderOptionValCompact).mkString("[", ", ", "]")
-    case OptionVal.MessageList(values)                    =>
-      values.map(renderOptionValCompact).mkString("[", ", ", "]")
+    case OptionVal.ScalarList(values)                     => values.map(renderOptionValCompact).mkString("[", ", ", "]")
+    case OptionVal.MessageList(values)                    => values.map(renderOptionValCompact).mkString("[", ", ", "]")
   }
 
   private def renderFloatLit(value: Double): String =
@@ -80,16 +72,15 @@ private[proteus] object Renderer {
     else if (value.isNaN) "nan"
     else value.toString
 
-  private def renderMessageField(key: String, value: OptionVal): Text = value match {
-    case OptionVal.MessageValue(fields) if fields.isEmpty => line(s"$key: {}")
-    case OptionVal.MessageValue(fields)                   =>
+  private def renderOptionValue(prefix: String, value: OptionVal, suffix: String): Text = value match {
+    case OptionVal.MessageValue(fields) if fields.nonEmpty =>
       many(
-        line(s"$key: {"),
-        indent(fields.map { case (k, v) => renderMessageField(k, v) }),
-        line("}")
+        line(s"$prefix{"),
+        indent(fields.map { case (k, v) => renderOptionValue(s"$k: ", v, "") }),
+        line(s"}$suffix")
       )
-    case other                                            =>
-      line(s"$key: ${renderOptionValCompact(other)}")
+    case other                                             =>
+      line(s"$prefix${renderOptionValCompact(other)}$suffix")
   }
 
   private def renderInlineOptions(options: List[OptionValue]): String =
@@ -99,16 +90,7 @@ private[proteus] object Renderer {
     options.map(o => renderOptionStatement(o.name, o.value))
 
   private def renderOptionStatement(name: OptionName, value: OptionVal): Text =
-    value match {
-      case OptionVal.MessageValue(fields) if fields.isEmpty => line(s"option ${name.render} = {};")
-      case OptionVal.MessageValue(fields)                   =>
-        many(
-          line(s"option ${name.render} = {"),
-          indent(fields.map { case (k, v) => renderMessageField(k, v) }),
-          line("};")
-        )
-      case other                                            => line(s"option ${name.render} = ${renderOptionValCompact(other)};")
-    }
+    renderOptionValue(s"option ${name.render} = ", value, ";")
 
   private def renderStatement(st: Statement): Text =
     st match {
@@ -123,70 +105,39 @@ private[proteus] object Renderer {
     lineWithComment(enumValue.comment, s"${enumValue.name} = ${enumValue.intValue}$opts;")
   }
 
-  private def renderEnum(enumeration: Enum): Text = {
-    val hasContent = enumeration.reserved.nonEmpty || enumeration.values.nonEmpty || enumeration.options.nonEmpty
-    val cmt        = commentLine(enumeration.comment)
-    if (hasContent) {
-      many(
-        cmt,
-        line(s"enum ${enumeration.name} {"),
-        indent(renderStatementOptions(enumeration.options)),
-        indent(renderReserved(enumeration.reserved)),
-        indent(enumeration.values.map(renderEnumElement)),
-        line("}")
-      )
-    } else
-      many(
-        cmt,
-        line(s"enum ${enumeration.name} {}")
-      )
+  private def block(comment: Option[String], header: String, body: Text*): Text = {
+    val content = if (body.forall(toLines(_).isEmpty)) line(s"$header {}") else many(line(s"$header {"), indent(body*), line("}"))
+    many(commentLine(comment), content)
   }
+
+  private def renderEnum(enumeration: Enum): Text =
+    block(
+      enumeration.comment,
+      s"enum ${enumeration.name}",
+      many(renderStatementOptions(enumeration.options)),
+      renderReserved(enumeration.reserved),
+      many(enumeration.values.map(renderEnumElement))
+    )
 
   private def renderMessage(message: Message): Text = {
     val hasOtherContent = message.reserved.nonEmpty || message.elements.exists(_ != ProtoIR.excludedMessageElement)
-    val hasContent      = hasOtherContent || message.options.nonEmpty
-    val cmt             = commentLine(message.comment)
-    val optionsSep      = if (message.options.nonEmpty && hasOtherContent) emptyLine else many()
-    if (hasContent) {
-      many(
-        cmt,
-        line(s"message ${message.name} {"),
-        indent(renderStatementOptions(message.options)),
-        optionsSep,
-        indent(renderReserved(message.reserved)),
-        indent(message.elements.map(renderMessageElement)),
-        line("}")
-      )
-    } else
-      many(
-        cmt,
-        line(s"message ${message.name} {}")
-      )
+    block(
+      message.comment,
+      s"message ${message.name}",
+      many(renderStatementOptions(message.options)),
+      if (message.options.nonEmpty && hasOtherContent) emptyLine else many(),
+      renderReserved(message.reserved),
+      many(message.elements.map(renderMessageElement))
+    )
   }
 
-  private def renderOneOf(oneOf: OneOf): Text = {
-    val cmt = commentLine(oneOf.comment)
-    if (oneOf.fields.nonEmpty) {
-      many(
-        cmt,
-        line(s"oneof ${oneOf.name} {"),
-        indent(renderStatementOptions(oneOf.options)),
-        indent(oneOf.fields.map(renderField(_, isOneOf = true))),
-        line("}")
-      )
-    } else if (oneOf.options.nonEmpty) {
-      many(
-        cmt,
-        line(s"oneof ${oneOf.name} {"),
-        indent(renderStatementOptions(oneOf.options)),
-        line("}")
-      )
-    } else
-      many(
-        cmt,
-        line(s"oneof ${oneOf.name} {}")
-      )
-  }
+  private def renderOneOf(oneOf: OneOf): Text =
+    block(
+      oneOf.comment,
+      s"oneof ${oneOf.name}",
+      many(renderStatementOptions(oneOf.options)),
+      many(oneOf.fields.map(renderField(_, isOneOf = true)))
+    )
 
   private def renderMessageElement(element: MessageElement): Text =
     element match {
@@ -228,44 +179,19 @@ private[proteus] object Renderer {
       lineWithComment(field.comment, s"$optional$ty ${field.name} = ${field.number}$opts;")
     }
 
-  private def renderService(service: Service): Text = {
-    val cmt        = commentLine(service.comment)
-    val hasRpcs    = service.rpcs.nonEmpty
-    val hasContent = service.options.nonEmpty || hasRpcs
-    val optionsSep = if (service.options.nonEmpty && hasRpcs) emptyLine else many()
-    if (hasContent) {
-      many(
-        cmt,
-        line(s"service ${service.name} {"),
-        indent(renderStatementOptions(service.options)),
-        optionsSep,
-        indent(service.rpcs.map(renderRpc)),
-        line("}")
-      )
-    } else {
-      many(
-        cmt,
-        line(s"service ${service.name} {}")
-      )
-    }
-  }
+  private def renderService(service: Service): Text =
+    block(
+      service.comment,
+      s"service ${service.name}",
+      many(renderStatementOptions(service.options)),
+      if (service.options.nonEmpty && service.rpcs.nonEmpty) emptyLine else many(),
+      many(service.rpcs.map(renderRpc))
+    )
 
   private def renderRpc(rpc: Rpc): Text = {
-    val cmt          = commentLine(rpc.comment)
     val requestType  = if (rpc.streamingRequest) s"stream ${rpc.request.fqn.render}" else rpc.request.fqn.render
     val responseType = if (rpc.streamingResponse) s"stream ${rpc.response.fqn.render}" else rpc.response.fqn.render
-    if (rpc.options.nonEmpty)
-      many(
-        cmt,
-        line(s"rpc ${rpc.name} ($requestType) returns ($responseType) {"),
-        indent(renderStatementOptions(rpc.options)),
-        line("}")
-      )
-    else
-      many(
-        cmt,
-        line(s"rpc ${rpc.name} ($requestType) returns ($responseType) {}")
-      )
+    block(rpc.comment, s"rpc ${rpc.name} ($requestType) returns ($responseType)", many(renderStatementOptions(rpc.options)))
   }
 
   private[proteus] def renderReservedValue(r: Reserved): String = r match {
