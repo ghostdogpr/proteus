@@ -257,6 +257,23 @@ message MapWithOptionalValue {
       }
     ),
     suite("Modifier Rendering")(
+      test("customizeMessages does not see excluded fields") {
+        case class MessageWithExcluded(id: Int, secret: String) derives Schema
+        val names = List.newBuilder[ProtoIR.MessageElement]
+        val codec = Schema[MessageWithExcluded].derive(
+          deriver.modifier[MessageWithExcluded]("secret", excluded).customizeMessages { m => names ++= m.elements; m }
+        )
+        codec.render(): Unit
+
+        assertTrue(!names.result().contains(ProtoIR.excludedMessageElement))
+      },
+      test("a type used by several fields is defined once") {
+        case class Address(street: String) derives Schema
+        case class Person(home: Address, work: Address) derives Schema
+        val codec = Schema[Person].derive(deriver)
+
+        assertTrue(codec.render().split("message Address").length == 2)
+      },
       test("proteus nested modifier creates nested message") {
         case class NestedData(value: String) derives Schema
         case class MessageWithNested(id: Int, data: NestedData) derives Schema
@@ -2021,6 +2038,16 @@ message OptionalInt {
       }
     ),
     suite("Options Rendering")(
+      test("option value with a list of messages") {
+        import ProtoIR.OptionVal.*
+
+        case class MessageWithList(id: Int) derives Schema
+        val items  = MessageList(List(MessageValue(List("a" -> IntLit(1))), MessageValue(List("a" -> IntLit(2)))))
+        val option = ProtoIR.OptionValue(ProtoIR.OptionName.Extension("x"), MessageValue(List("k" -> items)))
+        val codec  = Schema[MessageWithList].derive(deriver.customizeMessages(_.copy(options = List(option))))
+
+        assertTrue(renderCodec(codec).contains("        k: [{ a: 1 }, { a: 2 }]\n"))
+      },
       test("field with custom options renders bracket notation") {
         val field    = ProtoIR.Field(
           ProtoIR.Type.Int32,

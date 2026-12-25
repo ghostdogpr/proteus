@@ -88,10 +88,12 @@ implicit def jsonWriterCodec[A](using codec: ProtobufCodec[A], registry: Registr
                         case f: SimpleField[?]   => f
                         case f: OneOfField[b]    =>
                           val v = getFromRegister(registers, offset, f.register).asInstanceOf[b]
-                          f.cases(f.discriminator.discriminate(v)) match {
-                            case sf: SimpleField[?]  => sf
-                            case _: ExcludedField[?] => null
-                          }
+                          if (v == null) null
+                          else
+                            f.cases(f.discriminator.discriminate(v)) match {
+                              case sf: SimpleField[?]  => sf
+                              case _: ExcludedField[?] => null
+                            }
                         case _: ExcludedField[?] => null
                       }
                       if (field != null) {

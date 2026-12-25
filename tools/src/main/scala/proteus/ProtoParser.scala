@@ -139,6 +139,8 @@ object ProtoParser {
     )
   }
 
+  private def strLits[$: P]: P[String] = P(strLit.rep(1, sep = ws)).map(_.mkString)
+
   private def boolLit[$: P]: P[Boolean] = P(
     keyword("true").map(_ => true) | keyword("false").map(_ => false)
   )
@@ -200,22 +202,24 @@ object ProtoParser {
 
   private def scalarOptionVal[$: P]: P[OptionVal] = P(
     boolLit.map(OptionVal.BoolLit(_)) |
-      strLit.map(OptionVal.StringLit(_)) |
+      strLits.map(OptionVal.StringLit(_)) |
       floatLit.map(OptionVal.FloatLit(_)) |
       intLit.map(OptionVal.IntLit(_)) |
       fullIdent.map(OptionVal.Identifier(_))
   )
 
-  private def listLiteral[$: P]: P[OptionVal] = P(
-    "[" ~ ws ~ (
-      messageValueLiteral.rep(1, sep = ws ~ "," ~ ws).map(values => OptionVal.MessageList(values.toList): OptionVal) |
-        scalarOptionVal.rep(sep = ws ~ "," ~ ws).map(values => OptionVal.ScalarList(values.toList): OptionVal)
-    ) ~ ws ~ "]"
-  )
+  private def messageListLiteral[$: P]: P[OptionVal] = P(
+    "[" ~ ws ~ messageValueLiteral.rep(1, sep = ws ~ "," ~ ws) ~ ws ~ "]"
+  ).map(values => OptionVal.MessageList(values.toList))
+
+  private def scalarListLiteral[$: P]: P[OptionVal] = P(
+    "[" ~ ws ~ scalarOptionVal.rep(sep = ws ~ "," ~ ws) ~ ws ~ "]"
+  ).map(values => OptionVal.ScalarList(values.toList))
 
   private def optionVal[$: P]: P[OptionVal] = P(
     messageValueLiteral |
-      listLiteral |
+      messageListLiteral |
+      scalarListLiteral |
       scalarOptionVal
   )
 
@@ -224,7 +228,7 @@ object ProtoParser {
   ).map(fields => OptionVal.MessageValue(fields.toList))
 
   private def messageFieldEntry[$: P]: P[(String, OptionVal)] = P(
-    ident ~ ws ~ ":" ~ ws ~ optionVal
+    ident ~ ws ~ ((":" ~ ws ~ optionVal) | messageValueLiteral | messageListLiteral)
   )
 
   private def optionValuePair[$: P]: P[OptionValue] = P(
@@ -237,7 +241,7 @@ object ProtoParser {
   )
 
   private def optionStatement[$: P]: P[OptionValue] = P(
-    ws ~ "option" ~ ws ~ optionValuePair ~ semi
+    ws ~ keyword("option") ~ ws ~ optionValuePair ~ semi
   )
 
   private def repeatedField[$: P]: P[Field] = P(

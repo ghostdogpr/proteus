@@ -88,16 +88,6 @@ private[proteus] object Renderer {
         indent(fields.map { case (k, v) => renderMessageField(k, v) }),
         line("}")
       )
-    case OptionVal.ScalarList(values)                     =>
-      line(s"$key: [${values.map(renderOptionValCompact).mkString(", ")}]")
-    case OptionVal.MessageList(values) if values.isEmpty  =>
-      line(s"$key: []")
-    case OptionVal.MessageList(values)                    =>
-      many(
-        line(s"$key: ["),
-        indent(values.map(v => renderMessageField("", v))),
-        line("]")
-      )
     case other                                            =>
       line(s"$key: ${renderOptionValCompact(other)}")
   }

@@ -964,6 +964,16 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
       }
     ),
     suite("Recursive Types")(
+      test("sum type that contains itself directly") {
+        sealed trait Expr derives Schema
+        case class Lit(value: Int)                extends Expr
+        case class Neg(expr: Expr)                extends Expr
+        case class Vars(exprs: Map[String, Expr]) extends Expr
+        val codec    = Schema[Expr].derive(deriver)
+        val original = Neg(Vars(Map("a" -> Neg(Lit(1)))))
+
+        assertTrue(codec.decode(codec.encode(original)) == original)
+      },
       test("message with recursive type") {
         case class Recursive(a: Int, b: Option[Recursive]) derives Schema
         val codec = Schema[Recursive].derive(deriver)

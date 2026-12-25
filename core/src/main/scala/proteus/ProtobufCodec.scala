@@ -79,7 +79,7 @@ sealed trait ProtobufCodec[A] {
     * Renders the codec to a .proto file as a string.
     */
   final def render(packageName: Option[String] = None, options: List[TopLevelOption] = List.empty): String = {
-    val rawDefs   = findTopLevelDefs(this)
+    val rawDefs   = findTopLevelDefs(this).distinctBy(dedupKey)
     val paths     = nestedInPaths(rawDefs)
     val relocated = relocateNestedIn(rawDefs)
     Renderer.render(CompilationUnit(packageName, qualifyReferences(relocated, paths).map(TopLevelStatement(_)), options))
@@ -705,7 +705,7 @@ object ProtobufCodec {
       * Converts the message to its protobuf IR representation.
       */
     def toProtoIR: ProtoIR.Message = {
-      val elements = fields.map(_.toProtoIR)
+      val elements = fields.toList.collect { case f: (SimpleField[?] | OneOfField[?]) => f.toProtoIR }
 
       def findNested[A](codec: ProtobufCodec[A], goDeep: Boolean = false): List[ProtoIR.MessageElement] =
         codec match {
