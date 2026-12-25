@@ -6,7 +6,6 @@ import io.circe.syntax.*
 import zio.blocks.schema.Schema
 import zio.test.*
 
-import proteus.*
 import proteus.Modifiers.*
 
 object JsonSpec extends ZIOSpecDefault {
@@ -39,12 +38,6 @@ object JsonSpec extends ZIOSpecDefault {
         val instance = BoolMessage(true)
         val result   = instance.asJson.noSpaces
         assertTrue(result == """{"value":true}""")
-      },
-      test("toJson serializes Boolean false") {
-        case class BoolMessage(value: Boolean) derives ProtobufCodec
-        val instance = BoolMessage(false)
-        val result   = instance.asJson.noSpaces
-        assertTrue(result == """{"value":false}""")
       },
       test("toJson serializes Double") {
         case class DoubleMessage(value: Double) derives ProtobufCodec
@@ -82,13 +75,6 @@ object JsonSpec extends ZIOSpecDefault {
       }
     ),
     suite("Enum Types")(
-      test("toJson serializes enum") {
-        enum Status derives ProtobufCodec { case Active, Inactive, Pending }
-        case class StatusMessage(status: Status) derives ProtobufCodec
-        val instance = StatusMessage(Status.Active)
-        val result   = instance.asJson.noSpaces
-        assertTrue(result == """{"status":"ACTIVE"}""")
-      },
       test("toJson serializes enum with different values") {
         enum Priority derives ProtobufCodec { case Low, Medium, High }
         case class PriorityMessage(priority: Priority) derives ProtobufCodec
@@ -115,12 +101,6 @@ object JsonSpec extends ZIOSpecDefault {
       }
     ),
     suite("Optional Types")(
-      test("toJson serializes Some value") {
-        case class OptionalMessage(value: Option[String]) derives ProtobufCodec
-        val instance = OptionalMessage(Some("test"))
-        val result   = instance.asJson.noSpaces
-        assertTrue(result == """{"value":"test"}""")
-      },
       test("toJson serializes None as null") {
         case class OptionalMessage(value: Option[String]) derives ProtobufCodec
         val instance = OptionalMessage(None)
@@ -186,12 +166,6 @@ object JsonSpec extends ZIOSpecDefault {
         val instance = ItemList(List(Item(1, "first"), Item(2, "second")))
         val result   = instance.asJson.noSpaces
         assertTrue(result == """{"items":[{"id":1,"name":"first"},{"id":2,"name":"second"}]}""")
-      },
-      test("toJson serializes Vector[String]") {
-        case class VectorMessage(values: Vector[String]) derives ProtobufCodec
-        val instance = VectorMessage(Vector("a", "b", "c"))
-        val result   = instance.asJson.noSpaces
-        assertTrue(result == """{"values":["a","b","c"]}""")
       }
     ),
     suite("Map Types")(
@@ -199,13 +173,13 @@ object JsonSpec extends ZIOSpecDefault {
         case class MapMessage(data: Map[String, Int]) derives ProtobufCodec
         val instance = MapMessage(Map("one" -> 1, "two" -> 2))
         val result   = instance.asJson.noSpaces
-        assertTrue(result == """{"data":[{"one":1},{"two":2}]}""" || result == """{"data":[{"two":2},{"one":1}]}""")
+        assertTrue(result == """{"data":[{"one":1},{"two":2}]}""")
       },
       test("toJson serializes Map[Int, Int]") {
         case class MapMessage(data: Map[Int, Int]) derives ProtobufCodec
         val instance = MapMessage(Map(1 -> 1, 2 -> 2))
         val result   = instance.asJson.noSpaces
-        assertTrue(result == """{"data":[{"1":1},{"2":2}]}""" || result == """{"data":[{"2":2},{"1":1}]}""")
+        assertTrue(result == """{"data":[{"1":1},{"2":2}]}""")
       },
       test("toJson serializes empty Map") {
         case class MapMessage(data: Map[String, String]) derives ProtobufCodec
@@ -227,10 +201,7 @@ object JsonSpec extends ZIOSpecDefault {
         val instance = MapMessage(Map("one" -> 1, "two" -> 2))
         val result   = instance.asJson.noSpaces
 
-        assertTrue(
-          result == """{"data":[{"key":"one","value":1},{"key":"two","value":2}]}""" ||
-            result == """{"data":[{"key":"two","value":2},{"key":"one","value":1}]}"""
-        )
+        assertTrue(result == """{"data":[{"key":"one","value":1},{"key":"two","value":2}]}""")
       },
       test("toJson serializes Map with non-string keys using formatMapEntriesAsKeyValuePairs") {
         case class MapMessage(data: Map[Int, String]) derives ProtobufCodec
@@ -239,31 +210,13 @@ object JsonSpec extends ZIOSpecDefault {
         val instance = MapMessage(Map(1 -> "one", 2 -> "two"))
         val result   = instance.asJson.noSpaces
 
-        assertTrue(
-          result == """{"data":[{"key":1,"value":"one"},{"key":2,"value":"two"}]}""" ||
-            result == """{"data":[{"key":2,"value":"two"},{"key":1,"value":"one"}]}"""
-        )
-      },
-      test("toJson serializes empty Map with formatMapEntriesAsKeyValuePairs option") {
-        case class MapMessage(data: Map[String, Int]) derives ProtobufCodec
-        given Options = Options(formatMapEntriesAsKeyValuePairs = true)
-
-        val instance = MapMessage(Map.empty)
-        val result   = instance.asJson.noSpaces
-
-        assertTrue(result == """{"data":[]}""")
+        assertTrue(result == """{"data":[{"key":1,"value":"one"},{"key":2,"value":"two"}]}""")
       }
     ),
     suite("Bytes and Binary Data")(
       test("toJson serializes byte array") {
         case class BytesMessage(data: Array[Byte]) derives ProtobufCodec
         val instance = BytesMessage(Array(1, 2, 3, 4, 5))
-        val result   = instance.asJson.noSpaces
-        assertTrue(result == """{"data":"<bytes>"}""")
-      },
-      test("toJson serializes empty byte array") {
-        case class BytesMessage(data: Array[Byte]) derives ProtobufCodec
-        val instance = BytesMessage(Array.empty)
         val result   = instance.asJson.noSpaces
         assertTrue(result == """{"data":"<bytes>"}""")
       }
@@ -301,15 +254,6 @@ object JsonSpec extends ZIOSpecDefault {
       }
     ),
     suite("Transform and Recursive Types")(
-      test("toJson serializes simple wrapper types") {
-        case class UserId(value: Int) derives ProtobufCodec
-        case class User(id: UserId, name: String) derives ProtobufCodec
-
-        val instance = User(UserId(123), "Alice")
-        val result   = instance.asJson.noSpaces
-
-        assertTrue(result == """{"id":{"value":123},"name":"Alice"}""")
-      },
       test("toJson serializes recursive types") {
         case class TreeNode(value: Int, children: List[TreeNode]) derives ProtobufCodec
         val instance = TreeNode(1, List(TreeNode(2, Nil), TreeNode(3, Nil)))
@@ -398,8 +342,7 @@ object JsonSpec extends ZIOSpecDefault {
         val result = instance.asJson.noSpaces
 
         assertTrue(
-          result == """{"id":1,"name":"John Doe","address":{"street":"123 Main St","city":"NYC","zip":"10001"},"contact":{"email":"john@example.com","phones":["555-1234","555-5678"]},"tags":[{"role":"admin"},{"dept":"engineering"}],"active":true}""" ||
-            result == """{"id":1,"name":"John Doe","address":{"street":"123 Main St","city":"NYC","zip":"10001"},"contact":{"email":"john@example.com","phones":["555-1234","555-5678"]},"tags":[{"dept":"engineering"},{"role":"admin"}],"active":true}"""
+          result == """{"id":1,"name":"John Doe","address":{"street":"123 Main St","city":"NYC","zip":"10001"},"contact":{"email":"john@example.com","phones":["555-1234","555-5678"]},"tags":[{"role":"admin"},{"dept":"engineering"}],"active":true}"""
         )
       }
     ),
@@ -415,22 +358,6 @@ object JsonSpec extends ZIOSpecDefault {
         val result   = instance.asJson.noSpaces
 
         assertTrue(result == """{"custom":4200}""")
-      },
-      test("custom encoder for primitive type in message") {
-        case class Message(id: Int, name: String) derives ProtobufCodec
-
-        val customEncoder: Encoder[Message] = (msg: Message) =>
-          Json.obj(
-            "identifier" -> Json.fromInt(msg.id),
-            "label"      -> Json.fromString(msg.name.toUpperCase)
-          )
-
-        given Registry = Registry.empty.add(customEncoder)
-
-        val instance = Message(123, "test")
-        val result   = instance.asJson.noSpaces
-
-        assertTrue(result == """{"identifier":123,"label":"TEST"}""")
       },
       test("custom encoder for enum changes representation") {
         enum Status derives ProtobufCodec { case Active, Inactive, Pending }

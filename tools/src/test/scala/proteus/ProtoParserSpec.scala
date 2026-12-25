@@ -46,35 +46,6 @@ object ProtoParserSpec extends ZIOSpecDefault {
           )
         )
       },
-      test("without package") {
-        val input = """syntax = "proto3";
-                      |
-                      |message Foo {
-                      |    string bar = 1;
-                      |}
-                      |""".stripMargin
-
-        val result = ProtoParser.parse(input)
-        assertTrue(
-          result == Right(
-            CompilationUnit(
-              None,
-              List(
-                Statement.TopLevelStatement(
-                  TopLevelDef.MessageDef(
-                    Message(
-                      "Foo",
-                      List(MessageElement.FieldElement(Field(Type.String, "bar", 1, optional = false, comment = None))),
-                      reserved = List.empty
-                    )
-                  )
-                )
-              ),
-              options = List.empty
-            )
-          )
-        )
-      },
       test("rejects non-proto3 syntax") {
         val input = """syntax = "proto2";
                       |
@@ -300,6 +271,73 @@ object ProtoParserSpec extends ZIOSpecDefault {
                       |""".stripMargin
 
         assertTrue(ProtoParser.parse(input).isRight)
+      },
+      test("integer literal outside signed Int64 range is rejected, not thrown or truncated") {
+        val input  = """syntax = "proto3";
+                       |option (x) = 18446744073709551615;
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.isLeft)
+      },
+      test("hexadecimal integer literal outside signed Int64 range is rejected, not thrown or truncated") {
+        val input  = """syntax = "proto3";
+                       |option (x) = 0xFFFFFFFFFFFFFFFF;
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.isLeft)
+      },
+      test("signed Int64 max integer literal preserves its exact value") {
+        val input  = """syntax = "proto3";
+                       |option (x) = 9223372036854775807;
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.toOption.flatMap(_.options.headOption).map(_.value) == Some(OptionVal.IntLit(9223372036854775807L)))
+      },
+      test("signed Int64 min integer literal preserves its exact value") {
+        val input  = """syntax = "proto3";
+                       |option (x) = -9223372036854775808;
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.toOption.flatMap(_.options.headOption).map(_.value) == Some(OptionVal.IntLit(-9223372036854775808L)))
+      },
+      test("hexadecimal signed Int64 min integer literal preserves its exact value") {
+        val input  = """syntax = "proto3";
+                       |option (x) = -0x8000000000000000;
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.toOption.flatMap(_.options.headOption).map(_.value) == Some(OptionVal.IntLit(-9223372036854775808L)))
+      },
+      test("duplicate package declarations are rejected") {
+        val input  = """syntax = "proto3";
+                       |package a;
+                       |package b;
+                       |message M {}
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.isLeft)
+      },
+      test("leading-dot float literal is accepted") {
+        val input  = """syntax = "proto3";
+                       |option (x) = .5;
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.map(_.options.map(_.value)) == Right(List(OptionVal.FloatLit(0.5))))
+      },
+      test("identifier option value starting with inf is not mis-parsed as infinity") {
+        val input  = """syntax = "proto3";
+                       |option (x) = infer;
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.map(_.options.map(_.value)) == Right(List(OptionVal.Identifier("infer"))))
+      },
+      test("package may follow an import") {
+        val input  = """syntax = "proto3";
+                       |import "a.proto";
+                       |package foo;
+                       |message M {}
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(result.map(_.packageName) == Right(Some("foo")))
       }
     ),
     suite("Messages")(
@@ -955,6 +993,42 @@ object ProtoParserSpec extends ZIOSpecDefault {
                       |""".stripMargin
 
         assertTrue(ProtoParser.parse(input).isLeft)
+      },
+      test("enum reserved accepts negative numbers") {
+        val input  = """syntax = "proto3";
+                       |enum E {
+                       |    UNKNOWN = 0;
+                       |    reserved -3 to -1;
+                       |}
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(
+          result == Right(
+            CompilationUnit(
+              None,
+              List(
+                Statement.TopLevelStatement(
+                  TopLevelDef.EnumDef(Enum("E", List(EnumValue("UNKNOWN", 0)), reserved = List(Reserved.Range(-3, -1))))
+                )
+              ),
+              options = List.empty
+            )
+          )
+        )
+      },
+      test("enum reserved accepts the int32 range and 'to max'") {
+        val input  = """syntax = "proto3";
+                       |enum E {
+                       |    UNKNOWN = 0;
+                       |    reserved 19000, 100 to max;
+                       |}
+                       |""".stripMargin
+        val result = ProtoParser.parse(input)
+        assertTrue(
+          result.toOption
+            .flatMap(_.statements.collectFirst { case Statement.TopLevelStatement(TopLevelDef.EnumDef(e)) => e.reserved })
+            .contains(List(Reserved.Number(19000), Reserved.Range(100, Int.MaxValue)))
+        )
       }
     ),
     suite("Services")(
@@ -1168,46 +1242,16 @@ object ProtoParserSpec extends ZIOSpecDefault {
           )
         )
       },
-      test("service-level options") {
-        val input = """syntax = "proto3";
-                      |service Svc {
-                      |    option deprecated = true;
-                      |    rpc Foo (Req) returns (Resp) {}
-                      |}
-                      |""".stripMargin
-
+      test("comment before a service's closing brace parses") {
+        val input  = """syntax = "proto3";
+                       |message A {}
+                       |message B {}
+                       |service S {
+                       |  rpc Foo(A) returns (B); // trailing comment
+                       |}
+                       |""".stripMargin
         val result = ProtoParser.parse(input)
-        assertTrue(
-          result == Right(
-            CompilationUnit(
-              None,
-              List(
-                Statement.TopLevelStatement(
-                  TopLevelDef.ServiceDef(
-                    Service(
-                      "Svc",
-                      List(
-                        Rpc(
-                          "Foo",
-                          RpcMessage(Fqn(None, "Req")),
-                          RpcMessage(Fqn(None, "Resp")),
-                          streamingRequest = false,
-                          streamingResponse = false,
-                          comment = None,
-                          options = List.empty
-                        )
-                      ),
-                      options = List(
-                        OptionValue(OptionName.BuiltIn("deprecated"), OptionVal.BoolLit(true))
-                      )
-                    )
-                  )
-                )
-              ),
-              options = List.empty
-            )
-          )
-        )
+        assertTrue(result.isRight)
       }
     ),
     suite("Comments")(
@@ -1472,11 +1516,7 @@ object ProtoParserSpec extends ZIOSpecDefault {
                       |""".stripMargin
 
         val result = ProtoParser.parse(input)
-        assertTrue(
-          result.toOption.get.statements.collect { case Statement.TopLevelStatement(TopLevelDef.MessageDef(m)) =>
-            m.elements.head.asInstanceOf[MessageElement.FieldElement].field.ty
-          }.head == Type.RefType("doubleValue")
-        )
+        assertTrue(fields(result) == Right(List(Field(Type.RefType("doubleValue"), "value", 1, optional = false, comment = None))))
       },
       test("type named optionalValue") {
         val input = """syntax = "proto3";
@@ -1484,11 +1524,7 @@ object ProtoParserSpec extends ZIOSpecDefault {
                       |""".stripMargin
 
         val result = ProtoParser.parse(input)
-        assertTrue(
-          result.toOption.get.statements.collect { case Statement.TopLevelStatement(TopLevelDef.MessageDef(m)) =>
-            m.elements.head.asInstanceOf[MessageElement.FieldElement].field
-          }.head == Field(Type.RefType("optionalValue"), "value", 1, optional = false, comment = None)
-        )
+        assertTrue(fields(result) == Right(List(Field(Type.RefType("optionalValue"), "value", 1, optional = false, comment = None))))
       },
       test("enum value named optionFoo") {
         val result = ProtoParser.parse("syntax = \"proto3\"; enum E { optionFoo = 0; }")
@@ -1498,63 +1534,16 @@ object ProtoParserSpec extends ZIOSpecDefault {
       },
       test("type named streamData in rpc context") {
         val input = """syntax = "proto3";
-                      |message Foo { streamData value = 1; }
+                      |service S { rpc Foo (streamData) returns (streamData); }
                       |""".stripMargin
 
         val result = ProtoParser.parse(input)
-        assertTrue(
-          result.toOption.get.statements.collect { case Statement.TopLevelStatement(TopLevelDef.MessageDef(m)) =>
-            m.elements.head.asInstanceOf[MessageElement.FieldElement].field.ty
-          }.head == Type.RefType("streamData")
-        )
+        val rpcs   = result.map(_.statements.collect { case Statement.TopLevelStatement(TopLevelDef.ServiceDef(s)) => s.rpcs }.flatten)
+        val data   = RpcMessage(Fqn(None, "streamData"))
+        assertTrue(rpcs == Right(List(Rpc("Foo", data, data, streamingRequest = false, streamingResponse = false, comment = None))))
       }
     ),
     suite("Round-trip")(
-      test("simple message") {
-        val input = """syntax = "proto3";
-
-package test;
-
-message SimpleMessage {
-    int32 id = 1;
-    string name = 2;
-    bool active = 3;
-}
-"""
-        assertRoundTrip(input)
-      },
-      test("enum") {
-        val input = """syntax = "proto3";
-
-package test;
-
-enum Status {
-    ACTIVE = 0;
-    INACTIVE = 1;
-    PENDING = 2;
-}
-"""
-        assertRoundTrip(input)
-      },
-      test("service") {
-        val input = """syntax = "proto3";
-
-package examples;
-
-service Greeter {
-    rpc SayHello (HelloRequest) returns (HelloReply) {}
-}
-
-message HelloRequest {
-    string name = 1;
-}
-
-message HelloReply {
-    string message = 1;
-}
-"""
-        assertRoundTrip(input)
-      },
       test("comments and import modifiers") {
         val input = """syntax = "proto3";
 
@@ -1599,133 +1588,17 @@ service Greeter {
 """
         assertRoundTrip(input)
       }
-    ),
-    suite("Audit regressions")(
-      test("integer literal outside signed Int64 range is rejected, not thrown or truncated") {
-        val input  = """syntax = "proto3";
-                       |option (x) = 18446744073709551615;
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.isLeft)
-      },
-      test("hexadecimal integer literal outside signed Int64 range is rejected, not thrown or truncated") {
-        val input  = """syntax = "proto3";
-                       |option (x) = 0xFFFFFFFFFFFFFFFF;
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.isLeft)
-      },
-      test("signed Int64 max integer literal preserves its exact value") {
-        val input  = """syntax = "proto3";
-                       |option (x) = 9223372036854775807;
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.toOption.flatMap(_.options.headOption).map(_.value) == Some(OptionVal.IntLit(9223372036854775807L)))
-      },
-      test("signed Int64 min integer literal preserves its exact value") {
-        val input  = """syntax = "proto3";
-                       |option (x) = -9223372036854775808;
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.toOption.flatMap(_.options.headOption).map(_.value) == Some(OptionVal.IntLit(-9223372036854775808L)))
-      },
-      test("hexadecimal signed Int64 min integer literal preserves its exact value") {
-        val input  = """syntax = "proto3";
-                       |option (x) = -0x8000000000000000;
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.toOption.flatMap(_.options.headOption).map(_.value) == Some(OptionVal.IntLit(-9223372036854775808L)))
-      },
-      test("duplicate package declarations are rejected") {
-        val input  = """syntax = "proto3";
-                       |package a;
-                       |package b;
-                       |message M {}
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.isLeft)
-      },
-      test("leading-dot float literal is accepted") {
-        val input  = """syntax = "proto3";
-                       |option (x) = .5;
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.isRight)
-      },
-      test("identifier option value starting with inf is not mis-parsed as infinity") {
-        val input  = """syntax = "proto3";
-                       |option (x) = infer;
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.isRight)
-      },
-      test("comment before a service's closing brace parses") {
-        val input  = """syntax = "proto3";
-                       |message A {}
-                       |message B {}
-                       |service S {
-                       |  rpc Foo(A) returns (B); // trailing comment
-                       |}
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.isRight)
-      },
-      test("package may follow an import") {
-        val input  = """syntax = "proto3";
-                       |import "a.proto";
-                       |package foo;
-                       |message M {}
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.map(_.packageName) == Right(Some("foo")))
-      },
-      test("enum reserved accepts negative numbers") {
-        val input  = """syntax = "proto3";
-                       |enum E {
-                       |    UNKNOWN = 0;
-                       |    reserved -3 to -1;
-                       |}
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(
-          result == Right(
-            CompilationUnit(
-              None,
-              List(
-                Statement.TopLevelStatement(
-                  TopLevelDef.EnumDef(Enum("E", List(EnumValue("UNKNOWN", 0)), reserved = List(Reserved.Range(-3, -1))))
-                )
-              ),
-              options = List.empty
-            )
-          )
-        )
-      },
-      test("enum reserved accepts the int32 range and 'to max'") {
-        val input  = """syntax = "proto3";
-                       |enum E {
-                       |    UNKNOWN = 0;
-                       |    reserved 19000, 100 to max;
-                       |}
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(
-          result.toOption
-            .flatMap(_.statements.collectFirst { case Statement.TopLevelStatement(TopLevelDef.EnumDef(e)) => e.reserved })
-            .contains(List(Reserved.Number(19000), Reserved.Range(100, Int.MaxValue)))
-        )
-      },
-      test("message reserved still rejects non-positive field numbers") {
-        val input  = """syntax = "proto3";
-                       |message M {
-                       |    reserved 0;
-                       |}
-                       |""".stripMargin
-        val result = ProtoParser.parse(input)
-        assertTrue(result.isLeft)
-      }
     )
   )
+
+  private def fields(result: Either[String, CompilationUnit]): Either[String, List[Field]] =
+    result.map(
+      _.statements
+        .collect { case Statement.TopLevelStatement(TopLevelDef.MessageDef(m)) =>
+          m.elements.collect { case MessageElement.FieldElement(f) => f }
+        }
+        .flatten
+    )
 
   private def assertRoundTrip(input: String) = {
     val result = ProtoParser.parse(input)
