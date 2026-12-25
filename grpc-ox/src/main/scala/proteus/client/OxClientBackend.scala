@@ -44,7 +44,7 @@ class OxClientBackend(channel: Channel, prefetchN: Int) extends ClientBackend[[A
         if (headersRef != null) headersRef.set(headers)
 
       override def onReady(): Unit =
-        readySignal.sendOrClosed(()).discard
+        readySignal.trySendOrClosed(()).discard
     }
 
   final private class CallClosedWhileWaitingException
@@ -206,7 +206,7 @@ class OxClientBackend(channel: Channel, prefetchN: Int) extends ClientBackend[[A
       val headersRef      = new AtomicReference[Metadata]()
       val call            = channel.newCall(methodDescriptor, options(CallOptions.DEFAULT))
 
-      call.start(responseListener(responseChannel, readySignal, trailersRef, headersRef), requestMetadata)
+      call.start(responseListener(responseChannel, readySignal, trailersRef, headersRef), ClientBackend.copyMetadata(requestMetadata))
       call.request(1)
 
       try {
@@ -238,7 +238,7 @@ class OxClientBackend(channel: Channel, prefetchN: Int) extends ClientBackend[[A
         val readySignal     = OxChannel.buffered[Unit](1)
         val call            = channel.newCall(methodDescriptor, options(CallOptions.DEFAULT))
 
-        call.start(responseListener(responseChannel, readySignal), requestMetadata)
+        call.start(responseListener(responseChannel, readySignal), ClientBackend.copyMetadata(requestMetadata))
         call.sendMessage(request)
         call.halfClose()
         call.request(prefetch)
@@ -262,7 +262,7 @@ class OxClientBackend(channel: Channel, prefetchN: Int) extends ClientBackend[[A
           val senderError     = new AtomicReference[Throwable]()
           val call            = channel.newCall(methodDescriptor, options(CallOptions.DEFAULT))
 
-          call.start(responseListener(responseChannel, readySignal), requestMetadata)
+          call.start(responseListener(responseChannel, readySignal), ClientBackend.copyMetadata(requestMetadata))
           call.request(prefetch)
 
           forkDiscard {

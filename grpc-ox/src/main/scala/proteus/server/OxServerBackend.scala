@@ -63,7 +63,7 @@ class OxServerBackend[Context](
       }
 
       override def onReady(): Unit =
-        readySignal.sendOrClosed(()).discard
+        readySignal.trySendOrClosed(()).discard
     }
 
   private def sendWhenReady[Request, Response](call: ServerCall[Request, Response], message: Response, readySignal: Channel[Unit]): Unit = {
@@ -183,7 +183,7 @@ class OxServerBackend[Context](
               }
 
               override def onReady(): Unit =
-                readySignal.sendOrClosed(()).discard
+                readySignal.trySendOrClosed(()).discard
             }
           }
         }
