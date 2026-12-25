@@ -34,10 +34,7 @@ object Main {
     val overrides = SeverityOverrides.parse(`override`).fold(fail, identity)
 
     val (oldSrc, newSrc)       = ProtoFiles.resolvePair(old, `new`).fold(fail, identity)
-    val (changes, byFile)      = (oldSrc, newSrc) match {
-      case (Resolved.Single(_, o), Resolved.Single(_, n)) => (ProtoDiff.diff(o, n), false)
-      case _                                              => (ProtoDiff.diffFiles(oldSrc.asFiles, newSrc.asFiles), true)
-    }
+    val (changes, byFile)      = compare(oldSrc, newSrc)
     val (filtered, shouldFail) = evaluate(changes, mode, overrides, severity, failOn)
 
     val output = format match {
@@ -48,6 +45,12 @@ object Main {
     print(output)
     sys.exit(if (shouldFail) 1 else 0)
   }
+
+  private[diff] def compare(old: Resolved, `new`: Resolved): (List[Change], Boolean) =
+    (old, `new`) match {
+      case (Resolved.Single(_, o), Resolved.Single(_, n)) => (ProtoDiff.diff(o, n), false)
+      case _                                              => (ProtoDiff.diffFiles(old.asFiles, `new`.asFiles), true)
+    }
 
   private[diff] def evaluate(
     changes: List[Change],
@@ -88,40 +91,17 @@ object Main {
       .map(is => scala.util.Using.resource(is)(s => new String(s.readAllBytes()).trim))
       .getOrElse("dev")
 
-  // ── mainargs typeclass instances ──────────────────────────────────────
-
-  given TokensReader.Simple[CompatMode] = new TokensReader.Simple[CompatMode] {
-    def shortName: String                                   = "mode"
-    def read(strs: Seq[String]): Either[String, CompatMode] =
-      strs.last.toLowerCase match {
-        case "wire"      => Right(CompatMode.Wire)
-        case "source"    => Right(CompatMode.Source)
-        case "strictest" => Right(CompatMode.Strictest)
-        case other       => Left(s"unknown mode '$other' (expected: wire | source | strictest)")
-      }
+  private def reader[A](name: String, values: Array[A]): TokensReader.Simple[A] = new TokensReader.Simple[A] {
+    def shortName: String                          = name
+    def read(strs: Seq[String]): Either[String, A] =
+      values
+        .find(_.toString.equalsIgnoreCase(strs.last))
+        .toRight(s"unknown $name '${strs.last.toLowerCase}' (expected: ${values.map(_.toString.toLowerCase).mkString(" | ")})")
   }
 
-  given TokensReader.Simple[Severity] = new TokensReader.Simple[Severity] {
-    def shortName: String                                 = "severity"
-    def read(strs: Seq[String]): Either[String, Severity] =
-      strs.last.toLowerCase match {
-        case "error"   => Right(Severity.Error)
-        case "warning" => Right(Severity.Warning)
-        case "info"    => Right(Severity.Info)
-        case other     => Left(s"unknown severity '$other' (expected: error | warning | info)")
-      }
-  }
-
-  given TokensReader.Simple[OutputFormat] = new TokensReader.Simple[OutputFormat] {
-    def shortName: String                                     = "format"
-    def read(strs: Seq[String]): Either[String, OutputFormat] =
-      strs.last.toLowerCase match {
-        case "text"     => Right(OutputFormat.Text)
-        case "json"     => Right(OutputFormat.Json)
-        case "markdown" => Right(OutputFormat.Markdown)
-        case other      => Left(s"unknown format '$other' (expected: text | json | markdown)")
-      }
-  }
+  given TokensReader.Simple[CompatMode]   = reader("mode", CompatMode.values)
+  given TokensReader.Simple[Severity]     = reader("severity", Severity.values)
+  given TokensReader.Simple[OutputFormat] = reader("format", OutputFormat.values)
 
   def main(args: Array[String]): Unit =
     if (args.contains("-v") || args.contains("--version")) {

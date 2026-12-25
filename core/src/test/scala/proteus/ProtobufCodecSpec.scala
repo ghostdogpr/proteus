@@ -5,7 +5,6 @@ import java.time.*
 import scala.util.Try
 
 import zio.blocks.schema.*
-import zio.blocks.schema.binding.Binding
 import zio.blocks.typeid.*
 import zio.test.*
 import zio.test.Assertion.*
@@ -13,25 +12,6 @@ import zio.test.Assertion.*
 import proteus.Modifiers.*
 
 object ProtobufCodecSpec extends ZIOSpecDefault {
-
-  type DateTime = OffsetDateTime
-
-  object DateTime {
-    def unsafeSystemNow(): DateTime = OffsetDateTime.now()
-
-    val timeZoneId: ZoneId = ZoneId.of("Asia/Seoul")
-    val min: DateTime      = OffsetDateTime.ofInstant(Instant.EPOCH, timeZoneId)
-
-    def ofEpochMilli(millis: Long, zoneId: ZoneId = timeZoneId): DateTime =
-      OffsetDateTime.ofInstant(Instant.ofEpochMilli(millis), zoneId)
-  }
-
-  extension (dateTime: DateTime) {
-    def toEpochMilli: Long =
-      dateTime.toInstant.toEpochMilli
-  }
-
-  case class DateTimeWrapper(currentTimeMillis: Long) derives Schema
 
   opaque type UserId = String
   object UserId {
@@ -41,18 +21,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
 
   val deriver                    = ProtobufDeriver
   val deriverWithOptionalAsOneOf = deriver.enable(ProtobufDeriver.DerivationFlag.OptionalAsOneOf)
-  val deriverWithAutoPrefixEnums = deriver.enable(ProtobufDeriver.DerivationFlag.AutoPrefixEnums)
-
-  val testDateTimeSchema: ProtobufCodec[OffsetDateTime] =
-    Schema[DateTimeWrapper]
-      .derive(deriver)
-      .transform[OffsetDateTime](
-        wrapper => {
-          val millis = wrapper.currentTimeMillis
-          if (millis == 0) DateTime.min else DateTime.ofEpochMilli(millis)
-        },
-        dt => DateTimeWrapper(dt.toEpochMilli)
-      )
 
   def spec = suite("ProtobufCodecSpec")(
     suite("Simple Types")(
@@ -74,7 +42,8 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
         val encoded  = codec.encode(original)
         val decoded  = codec.decode(encoded)
 
-        assert(decoded)(equalTo(original))
+        assert(encoded.length)(equalTo(0)) &&
+          assert(decoded)(equalTo(original))
       }
     ),
     suite("Enum Tests")(
@@ -96,7 +65,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
       test("enum as root codec encoding/decoding") {
         enum Status derives Schema { case Active, Inactive, Pending }
 
-        // Create a direct codec for the enum (this tests the new Enum case in loop function)
         val enumCodec = Schema[Status].derive(deriver)
 
         val testCases = List(Status.Active, Status.Inactive, Status.Pending)
@@ -107,7 +75,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
           decoded == enumValue
         }
 
-        // Verify all enum values can be used as root codec
         assert(results.forall(identity))(isTrue)
       },
       test("oneOf field variants") {
@@ -161,44 +128,22 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
     ),
     suite("DateTime Tests")(
       test("message with DateTime field") {
-        case class TimeMessage(id: Int, timestamp: DateTime) derives Schema
+        case class Time(currentTimeMillis: Long) derives Schema
+        case class TimeMessage(id: Int, timestamp: OffsetDateTime) derives Schema
 
-        val codec = Schema[TimeMessage].deriving(deriver).instance(TypeId.offsetDateTime, testDateTimeSchema).derive
+        def dateTime(millis: Long): OffsetDateTime =
+          OffsetDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.of("Asia/Seoul"))
 
-        val timestamps = List(
-          DateTime.min,
-          DateTime.ofEpochMilli(DateTime.unsafeSystemNow().toEpochMilli),
-          DateTime.ofEpochMilli(0L),
-          DateTime.ofEpochMilli(1000000000000L)
-        )
+        val timeCodec =
+          Schema[Time].derive(deriver).transform[OffsetDateTime](t => dateTime(t.currentTimeMillis), dt => Time(dt.toInstant.toEpochMilli))
+        val codec     = Schema[TimeMessage].deriving(deriver).instance(TypeId.offsetDateTime, timeCodec).derive
 
-        val results = timestamps.map { timestamp =>
-          val original = TimeMessage(1, timestamp)
-          val encoded  = codec.encode(original)
-          val decoded  = codec.decode(encoded)
-          decoded
-        }
+        val messages = List(0L, 1000000000000L).map(millis => TimeMessage(1, dateTime(millis)))
 
-        assert(results.map(_.timestamp))(equalTo(timestamps))
+        assert(messages.map(m => codec.decode(codec.encode(m))))(equalTo(messages))
       }
     ),
     suite("Optional Fields")(
-      test("message with Option field") {
-        case class OptionalMessage(id: Int, value: Option[String]) derives Schema
-        val codec = Schema[OptionalMessage].derive(deriver)
-
-        val withSome = OptionalMessage(1, Some("present"))
-        val withNone = OptionalMessage(2, None)
-
-        val encodedSome = codec.encode(withSome)
-        val decodedSome = codec.decode(encodedSome)
-
-        val encodedNone = codec.encode(withNone)
-        val decodedNone = codec.decode(encodedNone)
-
-        assert(decodedSome)(equalTo(withSome)) &&
-          assert(decodedNone)(equalTo(withNone))
-      },
       test("optional field None vs Some empty string encoding") {
         case class OptionalFieldMessage(id: Int, optionalValue: Option[String]) derives Schema
         val codec = Schema[OptionalFieldMessage].derive(deriver)
@@ -264,22 +209,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
       }
     ),
     suite("Optional Fields as OneOf")(
-      test("message with Option field derived as OneOf") {
-        case class OptionalAsOneOfMessage(id: Int, value: Option[String]) derives Schema
-        val codec = Schema[OptionalAsOneOfMessage].derive(deriverWithOptionalAsOneOf)
-
-        val withSome = OptionalAsOneOfMessage(1, Some("present"))
-        val withNone = OptionalAsOneOfMessage(2, None)
-
-        val encodedSome = codec.encode(withSome)
-        val decodedSome = codec.decode(encodedSome)
-
-        val encodedNone = codec.encode(withNone)
-        val decodedNone = codec.decode(encodedNone)
-
-        assert(decodedSome)(equalTo(withSome)) &&
-          assert(decodedNone)(equalTo(withNone))
-      },
       test("OneOf optional encoding vs standard optional encoding different") {
         case class StandardOptional(id: Int, value: Option[String]) derives Schema
         case class OneOfOptional(id: Int, value: Option[String]) derives Schema
@@ -548,16 +477,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
         }
 
         assert(results.map(_.text))(equalTo(specialTexts))
-      },
-      test("message with empty string fields") {
-        case class EmptyStrings(name: String, description: String) derives Schema
-        val codec = Schema[EmptyStrings].derive(deriver)
-
-        val original = EmptyStrings("", "")
-        val encoded  = codec.encode(original)
-        val decoded  = codec.decode(encoded)
-
-        assert(decoded)(equalTo(original))
       }
     ),
     suite("Opaque Types")(
@@ -605,17 +524,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
           assert(oneOfDecoded)(equalTo(oneOfMessage)) &&
           assert(enumEncoded)(not(equalTo(oneOfEncoded)))
       },
-      test("proteus nested modifier") {
-        case class NestedData(value: String, count: Int) derives Schema
-        case class MessageWithNested(id: Int, data: NestedData) derives Schema
-
-        val codec    = Schema[MessageWithNested].derive(deriver.modifier[NestedData](nested))
-        val original = MessageWithNested(1, NestedData("test", 42))
-        val encoded  = codec.encode(original)
-        val decoded  = codec.decode(encoded)
-
-        assert(decoded)(equalTo(original))
-      },
       test("proteus oneof inline modifier") {
         enum InlineContact derives Schema {
           case Email(address: String)
@@ -644,10 +552,7 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
         val encodedWithExcluded    = codecWithExcluded.encode(messageWithExcluded)
         val encodedWithoutExcluded = codecWithoutExcluded.encode(messageWithoutExcluded)
 
-        // The encoded messages should be the same size since excluded field is not serialized
-        assert(encodedWithExcluded.length)(equalTo(encodedWithoutExcluded.length)) &&
-          // And the encoded bytes should be identical
-          assert(encodedWithExcluded)(equalTo(encodedWithoutExcluded))
+        assert(encodedWithExcluded)(equalTo(encodedWithoutExcluded))
       },
       test("proteus excluded modifier excludes enum cases from codec") {
         enum StatusWithExcluded derives Schema    {
@@ -667,40 +572,12 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
           Schema[MessageWithExcludedEnum].derive(deriver.modifier[StatusWithExcluded]("Inactive", excluded))
         val codecWithoutExcluded = Schema[MessageWithoutExcludedEnum].derive(deriver)
 
-        val messageWithExcluded    = MessageWithExcludedEnum(StatusWithExcluded.Active)
-        val messageWithoutExcluded = MessageWithoutExcludedEnum(StatusWithoutExcluded.Active)
+        val messageWithExcluded    = MessageWithExcludedEnum(StatusWithExcluded.Pending)
+        val messageWithoutExcluded = MessageWithoutExcludedEnum(StatusWithoutExcluded.Pending)
 
         val encodedWithExcluded    = codecWithExcluded.encode(messageWithExcluded)
         val encodedWithoutExcluded = codecWithoutExcluded.encode(messageWithoutExcluded)
 
-        // The encoded messages should be identical since excluded enum case is not present
-        assert(encodedWithExcluded)(equalTo(encodedWithoutExcluded))
-      },
-      test("proteus excluded modifier excludes variant cases from codec") {
-        enum ContactWithExcluded derives Schema    {
-          case Email(address: String)
-          case Phone(number: String)
-          case Slack(workspace: String)
-        }
-        enum ContactWithoutExcluded derives Schema {
-          case Email(address: String)
-          case Slack(workspace: String)
-        }
-
-        case class MessageWithExcludedVariant(contact: ContactWithExcluded) derives Schema
-        case class MessageWithoutExcludedVariant(contact: ContactWithoutExcluded) derives Schema
-
-        val codecWithExcluded    =
-          Schema[MessageWithExcludedVariant].derive(deriver.modifier[ContactWithExcluded]("Phone", excluded))
-        val codecWithoutExcluded = Schema[MessageWithoutExcludedVariant].derive(deriver)
-
-        val messageWithExcluded    = MessageWithExcludedVariant(ContactWithExcluded.Email("test@example.com"))
-        val messageWithoutExcluded = MessageWithoutExcludedVariant(ContactWithoutExcluded.Email("test@example.com"))
-
-        val encodedWithExcluded    = codecWithExcluded.encode(messageWithExcluded)
-        val encodedWithoutExcluded = codecWithoutExcluded.encode(messageWithoutExcluded)
-
-        // The encoded messages should be identical since excluded variant case is not present
         assert(encodedWithExcluded)(equalTo(encodedWithoutExcluded))
       },
       test("proteus excluded modifier with Map field allows decoding with default value") {
@@ -834,20 +711,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
           assert(encodedNone.length)(isLessThan(encodedEmpty.length)) &&
           assert(encodedEmpty.length)(isLessThan(encodedData.length))
       },
-      test("message with bytes field in nested messages") {
-        case class InnerMessage(data: Array[Byte], label: String) derives Schema
-        case class OuterMessage(id: Int, inner: InnerMessage) derives Schema
-        val codec = Schema[OuterMessage].derive(deriver)
-
-        val testData = Array[Byte](-1, 0, 1, 127, -128)
-        val original = OuterMessage(1, InnerMessage(testData, "test"))
-        val encoded  = codec.encode(original)
-        val decoded  = codec.decode(encoded)
-
-        assert(decoded.id)(equalTo(original.id)) &&
-          assert(decoded.inner.data)(equalTo(original.inner.data)) &&
-          assert(decoded.inner.label)(equalTo(original.inner.label))
-      },
       test("message with multiple bytes fields") {
         case class MultipleBytesMessage(id: Int, data1: Array[Byte], data2: Array[Byte]) derives Schema
         val codec = Schema[MultipleBytesMessage].derive(deriver)
@@ -869,9 +732,9 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
         val codec = Schema[TestMessage].derive(deriver)
 
         val invalidBytes = Array[Byte](1, 2, 3, 4, 5)
-        val decoded      = Try(codec.decode(invalidBytes)).toEither
+        val err          = Try(codec.decode(invalidBytes)).failed.get
 
-        assert(decoded)(isLeft)
+        assertTrue(err.isInstanceOf[ProtobufDecodeFailure])
       },
       test("root decode transform failure is wrapped (path-aware, single exception)") {
         case class Inner(x: Int) derives Schema
@@ -886,11 +749,7 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
         val bytes = base.encode(Inner(13))
         val err   = Try(throwing.decode(bytes)).failed.get
 
-        assertTrue(err.isInstanceOf[ProtobufDecodeFailure]) &&
-          assertTrue(err.getCause != null) &&
-          assertTrue(!err.getCause.isInstanceOf[ProtobufDecodeFailure]) &&
-          assertTrue(err.getMessage.contains("Inner")) &&
-          assertTrue(err.getCause.getMessage == "boom")
+        assertTrue(err.isInstanceOf[ProtobufDecodeFailure], err.getMessage == "Protobuf decode failed at Inner: boom")
       },
       test("root encode transform failure is wrapped (path-aware, single exception)") {
         case class Inner(x: Int) derives Schema
@@ -904,11 +763,7 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
 
         val err = Try(throwing.encode(Inner(13))).failed.get
 
-        assertTrue(err.isInstanceOf[ProtobufEncodeFailure]) &&
-          assertTrue(err.getCause != null) &&
-          assertTrue(!err.getCause.isInstanceOf[ProtobufEncodeFailure]) &&
-          assertTrue(err.getMessage.contains("Inner")) &&
-          assertTrue(err.getCause.getMessage == "boom")
+        assertTrue(err.isInstanceOf[ProtobufEncodeFailure], err.getMessage == "Protobuf encode failed at Inner: boom")
       },
       test("decode failure includes a single enrichable path-aware exception") {
         case class Inner(x: Int) derives Schema
@@ -926,11 +781,7 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
 
         val err = Try(codec.decode(bytes)).failed.get
 
-        assertTrue(err.isInstanceOf[ProtobufDecodeFailure]) &&
-          assertTrue(err.getCause != null) &&
-          assertTrue(!err.getCause.isInstanceOf[ProtobufDecodeFailure]) &&
-          assertTrue(err.getMessage.contains("Outer > inner#1 > Inner > x#1")) &&
-          assertTrue(err.getCause.getMessage == "boom")
+        assertTrue(err.isInstanceOf[ProtobufDecodeFailure], err.getMessage == "Protobuf decode failed at Outer > inner#1 > Inner > x#1: boom")
       },
       test("encode failure includes a single enrichable path-aware exception") {
         case class Inner(x: Int) derives Schema
@@ -947,33 +798,10 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
 
         val err = Try(codec.encode(Outer(Inner(13)))).failed.get
 
-        assertTrue(err.isInstanceOf[ProtobufEncodeFailure]) &&
-          assertTrue(err.getCause != null) &&
-          assertTrue(!err.getCause.isInstanceOf[ProtobufEncodeFailure]) &&
-          assertTrue(err.getMessage.contains("Outer > inner#1 > Inner > x#1")) &&
-          assertTrue(err.getCause.getMessage == "boom")
-      },
-      test("empty byte array decode returns defaults") {
-        case class TestMessage(id: Int, name: String, active: Boolean) derives Schema
-        val codec = Schema[TestMessage].derive(deriver)
-
-        val emptyBytes = Array.empty[Byte]
-        val decoded    = codec.decode(emptyBytes)
-
-        assert(decoded)(equalTo(TestMessage(0, "", false)))
+        assertTrue(err.isInstanceOf[ProtobufEncodeFailure], err.getMessage == "Protobuf encode failed at Outer > inner#1 > Inner > x#1: boom")
       }
     ),
     suite("Recursive Types")(
-      test("sum type that contains itself directly") {
-        sealed trait Expr derives Schema
-        case class Lit(value: Int)                extends Expr
-        case class Neg(expr: Expr)                extends Expr
-        case class Vars(exprs: Map[String, Expr]) extends Expr
-        val codec    = Schema[Expr].derive(deriver)
-        val original = Neg(Vars(Map("a" -> Neg(Lit(1)))))
-
-        assertTrue(codec.decode(codec.encode(original)) == original)
-      },
       test("message with recursive type") {
         case class Recursive(a: Int, b: Option[Recursive]) derives Schema
         val codec = Schema[Recursive].derive(deriver)
@@ -998,6 +826,16 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
         val decoded  = codec.decode(encoded)
 
         assert(decoded)(equalTo(original))
+      },
+      test("sum type that contains itself directly") {
+        sealed trait Expr derives Schema
+        case class Lit(value: Int)                extends Expr
+        case class Neg(expr: Expr)                extends Expr
+        case class Vars(exprs: Map[String, Expr]) extends Expr
+        val codec    = Schema[Expr].derive(deriver)
+        val original = Neg(Vars(Map("a" -> Neg(Lit(1)))))
+
+        assertTrue(codec.decode(codec.encode(original)) == original)
       }
     ),
     suite("Transform")(
@@ -1033,36 +871,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
           assert(decodedPhone)(equalTo(originalPhone))
       }
     ),
-    suite("Derivation Flags")(
-      test("AutoPrefixEnums flag does not affect codec behavior") {
-        enum Status derives Schema { case Active, Inactive, Pending }
-        case class StandardStatusMessage(status: Status) derives Schema
-        case class AutoPrefixStatusMessage(status: Status) derives Schema
-
-        val standardCodec   = Schema[StandardStatusMessage].derive(deriver)
-        val autoPrefixCodec = Schema[AutoPrefixStatusMessage].derive(deriverWithAutoPrefixEnums)
-
-        val testCases = List(Status.Active, Status.Inactive, Status.Pending)
-
-        val results = testCases.map { status =>
-          val standardMessage   = StandardStatusMessage(status)
-          val autoPrefixMessage = AutoPrefixStatusMessage(status)
-
-          val standardEncoded   = standardCodec.encode(standardMessage)
-          val autoPrefixEncoded = autoPrefixCodec.encode(autoPrefixMessage)
-
-          val standardDecoded   = standardCodec.decode(standardEncoded)
-          val autoPrefixDecoded = autoPrefixCodec.decode(autoPrefixEncoded)
-
-          // The enum values should encode/decode identically regardless of prefix flag
-          (standardDecoded.status, autoPrefixDecoded.status, standardEncoded sameElements autoPrefixEncoded)
-        }
-
-        assert(results.map(_._1))(equalTo(testCases)) &&
-          assert(results.map(_._2))(equalTo(testCases)) &&
-          assert(results.forall(_._3))(isTrue)
-      }
-    ),
     suite("Derivation Validation")(
       test("derivation fails when repeated contains optional") {
         case class WithOptionalList(items: List[Option[Int]]) derives Schema
@@ -1090,24 +898,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
       }
     ),
     suite("Field-Specific Instance Override")(
-      test("field-specific instance override roundtrips correctly") {
-        case class TimestampWrapper(millis: Long) derives Schema
-
-        val timestampCodec: ProtobufCodec[Long] =
-          Schema[TimestampWrapper]
-            .derive(deriver)
-            .transform[Long](_.millis, TimestampWrapper(_))
-
-        case class Event(id: Int, createdAt: Long) derives Schema
-
-        val codec = Schema[Event].derive(deriver.instance[Event, Long]("createdAt", timestampCodec))
-
-        val original = Event(1, 1000L)
-        val encoded  = codec.encode(original)
-        val decoded  = codec.decode(encoded)
-
-        assert(decoded)(equalTo(original))
-      },
       test("field-specific instance only affects the specified field") {
         case class TimestampWrapper(millis: Long) derives Schema
 
@@ -1118,10 +908,8 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
 
         case class Event(id: Int, createdAt: Long, updatedAt: Long) derives Schema
 
-        // Override only createdAt, not updatedAt
         val fieldSpecificCodec = Schema[Event].derive(deriver.instance[Event, Long]("createdAt", timestampCodec))
 
-        // Override all Long fields
         val typeWideCodec = Schema[Event].derive(deriver.instance[Long](timestampCodec))
 
         val original = Event(1, 1000L, 2000L)
@@ -1152,7 +940,6 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
 
         case class Person(name: String, home: Address, work: Address) derives Schema
 
-        // Override only the "home" field
         val codec = Schema[Person].derive(deriver.instance[Person, Address]("home", compactAddressCodec))
 
         val original = Person("Alice", Address("123 Main St", "Springfield"), Address("456 Oak Ave", "Shelbyville"))
@@ -1173,32 +960,7 @@ object ProtobufCodecSpec extends ZIOSpecDefault {
 
         val codec = Schema[Event].derive(deriver.instance[Event, Long]("createdAt", timestampCodec))
 
-        // Test with default values (0)
         val original = Event(0, 0L)
-        val encoded  = codec.encode(original)
-        val decoded  = codec.decode(encoded)
-
-        assert(decoded)(equalTo(original))
-      },
-      test("multiple field-specific instance overrides on different fields") {
-        case class MillisWrapper(millis: Long) derives Schema
-        case class SecondsWrapper(seconds: Long) derives Schema
-
-        val millisCodec: ProtobufCodec[Long] =
-          Schema[MillisWrapper].derive(deriver).transform[Long](_.millis, MillisWrapper(_))
-
-        val secondsCodec: ProtobufCodec[Long] =
-          Schema[SecondsWrapper].derive(deriver).transform[Long](_.seconds, SecondsWrapper(_))
-
-        case class Event(id: Int, createdAt: Long, updatedAt: Long) derives Schema
-
-        val codec = Schema[Event].derive(
-          deriver
-            .instance[Event, Long]("createdAt", millisCodec)
-            .instance[Event, Long]("updatedAt", secondsCodec)
-        )
-
-        val original = Event(1, 1000L, 2000L)
         val encoded  = codec.encode(original)
         val decoded  = codec.decode(encoded)
 

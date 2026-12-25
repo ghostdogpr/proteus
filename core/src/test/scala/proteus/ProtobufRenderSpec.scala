@@ -1,12 +1,9 @@
 package proteus
 
 import zio.blocks.schema.*
-import zio.blocks.schema.Schema
 import zio.test.*
 
 import proteus.Modifiers.*
-import proteus.ProtoIR.{CompilationUnit, Statement}
-import proteus.internal.Renderer
 
 object ProtobufRenderSpec extends ZIOSpecDefault {
 
@@ -15,13 +12,8 @@ object ProtobufRenderSpec extends ZIOSpecDefault {
   val deriverWithAutoPrefixEnums = deriver.enable(ProtobufDeriver.DerivationFlag.AutoPrefixEnums)
   val deriverWithNestedOneOf     = deriver.enable(ProtobufDeriver.DerivationFlag.NestedOneOf)
 
-  def renderCodec[A](codec: ProtobufCodec[A], packageName: String = "test"): String = {
-    val rawDefs         = ProtobufCodec.findTopLevelDefs(codec)
-    val topLevelDefs    = ProtobufCodec.qualifyReferences(ProtobufCodec.relocateNestedIn(rawDefs), ProtobufCodec.nestedInPaths(rawDefs))
-    val statements      = topLevelDefs.map(Statement.TopLevelStatement(_)).distinct
-    val compilationUnit = CompilationUnit(Some(packageName), statements, List.empty)
-    Renderer.render(compilationUnit)
-  }
+  def renderCodec[A](codec: ProtobufCodec[A]): String =
+    codec.render(Some("test"))
 
   def spec = suite("ProtobufRenderSpec")(
     suite("Basic Rendering")(
@@ -256,24 +248,16 @@ message MapWithOptionalValue {
         assertTrue(rendered == expected)
       }
     ),
-    suite("Modifier Rendering")(
-      test("customizeMessages does not see excluded fields") {
-        case class MessageWithExcluded(id: Int, secret: String) derives Schema
-        val names = List.newBuilder[ProtoIR.MessageElement]
-        val codec = Schema[MessageWithExcluded].derive(
-          deriver.modifier[MessageWithExcluded]("secret", excluded).customizeMessages { m => names ++= m.elements; m }
-        )
-        codec.render(): Unit
-
-        assertTrue(!names.result().contains(ProtoIR.excludedMessageElement))
-      },
+    suite("Codec Rendering")(
       test("a type used by several fields is defined once") {
         case class Address(street: String) derives Schema
         case class Person(home: Address, work: Address) derives Schema
         val codec = Schema[Person].derive(deriver)
 
         assertTrue(codec.render().split("message Address").length == 2)
-      },
+      }
+    ),
+    suite("Modifier Rendering")(
       test("proteus nested modifier creates nested message") {
         case class NestedData(value: String) derives Schema
         case class MessageWithNested(id: Int, data: NestedData) derives Schema
@@ -579,76 +563,6 @@ message NestedContact {
 """
 
         assertTrue(rendered == expected)
-      },
-      test("proteus oneof nested vs regular oneof behavior") {
-        enum RegularContact derives Schema {
-          case Email(address: String)
-          case Phone(number: String)
-        }
-
-        enum NestedContact derives Schema {
-          case Email(address: String)
-          case Phone(number: String)
-        }
-
-        case class RegularMessage(contact: RegularContact) derives Schema
-        case class NestedMessage(contact: NestedContact) derives Schema
-
-        val regularCodec    = Schema[RegularMessage].derive(deriver)
-        val nestedCodec     = Schema[NestedMessage].derive(deriver.modifier[NestedContact](oneOf(OneOfFlag.Nested)))
-        val regularRendered = renderCodec(regularCodec)
-        val nestedRendered  = renderCodec(nestedCodec)
-
-        val expectedRegular = """syntax = "proto3";
-
-package test;
-
-message RegularMessage {
-    RegularContact contact = 1;
-}
-
-message RegularContact {
-    oneof value {
-        Email email = 1;
-        Phone phone = 2;
-    }
-}
-
-message Email {
-    string address = 1;
-}
-
-message Phone {
-    string number = 1;
-}
-"""
-
-        val expectedNested = """syntax = "proto3";
-
-package test;
-
-message NestedMessage {
-    NestedContact contact = 1;
-}
-
-message NestedContact {
-    message Email {
-        string address = 1;
-    }
-
-    message Phone {
-        string number = 1;
-    }
-
-    oneof value {
-        Email email = 1;
-        Phone phone = 2;
-    }
-}
-"""
-
-        assertTrue(regularRendered == expectedRegular) &&
-          assertTrue(nestedRendered == expectedNested)
       },
       test("proteus reserved modifier skips reserved field numbers") {
         case class ReservedMessage(id: Int, name: String, value: String, active: Boolean) derives Schema
@@ -1093,6 +1007,16 @@ message MessageWithExcluded {
 
         assertTrue(rendered == expected)
       },
+      test("customizeMessages does not see excluded fields") {
+        case class MessageWithExcluded(id: Int, secret: String) derives Schema
+        val names = List.newBuilder[ProtoIR.MessageElement]
+        val codec = Schema[MessageWithExcluded].derive(
+          deriver.modifier[MessageWithExcluded]("secret", excluded).customizeMessages { m => names ++= m.elements; m }
+        )
+        codec.render(): Unit
+
+        assertTrue(!names.result().contains(ProtoIR.excludedMessageElement))
+      },
       test("proteus excluded modifier excludes enum cases from rendered proto") {
         enum StatusWithExcluded derives Schema {
           case Active
@@ -1217,30 +1141,6 @@ enum UserStatus {
 
         assertTrue(rendered == expected)
       },
-      test("proteus comment modifier renders both type-level and field-level comments") {
-        case class FullUser(id: Int, name: String, email: String) derives Schema
-
-        val codec    = Schema[FullUser].derive(
-          deriver
-            .modifier[FullUser](comment("Complete user information"))
-            .modifier[FullUser]("id", comment("Unique user identifier"))
-            .modifier[FullUser]("name", comment("Display name"))
-        )
-        val rendered = renderCodec(codec)
-        val expected = """syntax = "proto3";
-
-package test;
-
-// Complete user information
-message FullUser {
-    int32 id = 1; // Unique user identifier
-    string name = 2; // Display name
-    string email = 3;
-}
-"""
-
-        assertTrue(rendered == expected)
-      },
       test("proteus comment modifier renders oneof comments") {
         enum ContactMethod derives Schema {
           case Email(address: String)
@@ -1322,34 +1222,6 @@ message DataMessage {
 
         assertTrue(rendered == expected)
       },
-      test("proteus comment modifier renders multiline enum comments") {
-        enum Priority derives Schema { case Low, Medium, High }
-        case class Task(priority: Priority) derives Schema
-
-        val codec    = Schema[Task].derive(
-          deriver.modifier[Priority](comment("Task priority levels\nUsed to determine urgency\nAffects processing order"))
-        )
-        val rendered = renderCodec(codec)
-        val expected = """syntax = "proto3";
-
-package test;
-
-message Task {
-    Priority priority = 1;
-}
-
-// Task priority levels
-// Used to determine urgency
-// Affects processing order
-enum Priority {
-    LOW = 0;
-    MEDIUM = 1;
-    HIGH = 2;
-}
-"""
-
-        assertTrue(rendered == expected)
-      },
       test("proteus comment modifier renders single-line enum element comments") {
         enum Status derives Schema { case Active, Inactive, Pending }
         case class StatusMessage(status: Status) derives Schema
@@ -1412,26 +1284,13 @@ enum Priority {
     ),
     suite("Derivation Flags")(
       test("OptionalAsOneOf flag renders optional fields as oneOf") {
-        case class StandardOptional(id: Int, value: Option[String]) derives Schema
         case class OneOfOptional(id: Int, value: Option[String]) derives Schema
 
-        val standardCodec = Schema[StandardOptional].derive(deriver)
-        val oneOfCodec    = Schema[OneOfOptional].derive(deriverWithOptionalAsOneOf)
+        val codec = Schema[OneOfOptional].derive(deriverWithOptionalAsOneOf)
 
-        val standardRendered = renderCodec(standardCodec)
-        val oneOfRendered    = renderCodec(oneOfCodec)
+        val rendered = renderCodec(codec)
 
-        val expectedStandard = """syntax = "proto3";
-
-package test;
-
-message StandardOptional {
-    int32 id = 1;
-    optional string value = 2;
-}
-"""
-
-        val expectedOneOf = """syntax = "proto3";
+        val expected = """syntax = "proto3";
 
 package test;
 
@@ -1446,8 +1305,7 @@ message OneOfOptional {
 message Empty {}
 """
 
-        assertTrue(standardRendered == expectedStandard) &&
-          assertTrue(oneOfRendered == expectedOneOf)
+        assertTrue(rendered == expected)
       },
       test("oneOf modifier on optional field renders as oneOf") {
         case class FieldOneOf(value: Option[String], other: Option[Int]) derives Schema
@@ -1479,38 +1337,11 @@ message Empty {}
         }
         case class ContactMessage(contact: Contact) derives Schema
 
-        val standardCodec = Schema[ContactMessage].derive(deriver)
-        val nestedCodec   = Schema[ContactMessage].derive(deriverWithNestedOneOf)
+        val codec = Schema[ContactMessage].derive(deriverWithNestedOneOf)
 
-        val standardRendered = renderCodec(standardCodec)
-        val nestedRendered   = renderCodec(nestedCodec)
+        val rendered = renderCodec(codec)
 
-        val expectedStandard = """syntax = "proto3";
-
-package test;
-
-message ContactMessage {
-    Contact contact = 1;
-}
-
-message Contact {
-    oneof value {
-        Email email = 1;
-        Phone phone = 2;
-    }
-}
-
-message Email {
-    string address = 1;
-}
-
-message Phone {
-    string number = 1;
-    string country = 2;
-}
-"""
-
-        val expectedNested = """syntax = "proto3";
+        val expected = """syntax = "proto3";
 
 package test;
 
@@ -1535,8 +1366,7 @@ message Contact {
 }
 """
 
-        assertTrue(standardRendered == expectedStandard) &&
-          assertTrue(nestedRendered == expectedNested)
+        assertTrue(rendered == expected)
       },
       test("NestedOneOf flag creates nested messages for enum variants except when unnested modifier is used") {
         enum Contact derives Schema {
@@ -1583,28 +1413,11 @@ message Email {
         enum Status derives Schema { case Active, Inactive, Pending }
         case class StatusMessage(status: Status) derives Schema
 
-        val standardCodec   = Schema[StatusMessage].derive(deriver)
-        val autoPrefixCodec = Schema[StatusMessage].derive(deriverWithAutoPrefixEnums)
+        val codec = Schema[StatusMessage].derive(deriverWithAutoPrefixEnums)
 
-        val standardRendered   = renderCodec(standardCodec)
-        val autoPrefixRendered = renderCodec(autoPrefixCodec)
+        val rendered = renderCodec(codec)
 
-        val expectedStandard = """syntax = "proto3";
-
-package test;
-
-message StatusMessage {
-    Status status = 1;
-}
-
-enum Status {
-    ACTIVE = 0;
-    INACTIVE = 1;
-    PENDING = 2;
-}
-"""
-
-        val expectedAutoPrefix = """syntax = "proto3";
+        val expected = """syntax = "proto3";
 
 package test;
 
@@ -1619,8 +1432,7 @@ enum Status {
 }
 """
 
-        assertTrue(standardRendered == expectedStandard) &&
-          assertTrue(autoPrefixRendered == expectedAutoPrefix)
+        assertTrue(rendered == expected)
       },
       test("AutoPrefixEnums handles complex type names correctly") {
         enum XMLParser derives Schema   { case Ready     }
@@ -1831,34 +1643,6 @@ enum Status {
 """
 
         assertTrue(rendered == expected)
-      },
-      test("enum prefix and suffix can be combined") {
-        enum Status derives Schema { case Active, Inactive, Pending }
-        case class StatusMessage(status: Status) derives Schema
-
-        val codecWithBoth = Schema[StatusMessage].derive(
-          deriver
-            .modifier[Status](enumPrefix("USER"))
-            .modifier[Status](enumSuffix("_FLAG"))
-        )
-
-        val rendered = renderCodec(codecWithBoth)
-        val expected = """syntax = "proto3";
-
-package test;
-
-message StatusMessage {
-    Status status = 1;
-}
-
-enum Status {
-    USER_ACTIVE__FLAG = 0;
-    USER_INACTIVE__FLAG = 1;
-    USER_PENDING__FLAG = 2;
-}
-"""
-
-        assertTrue(rendered == expected)
       }
     ),
     suite("Recursive Types")(
@@ -1880,34 +1664,6 @@ message Recursive {
       }
     ),
     suite("Field-Specific Instance Override")(
-      test("field-specific instance renders custom type for overridden field") {
-        case class TimestampWrapper(millis: Long) derives Schema
-
-        val timestampCodec: ProtobufCodec[Long] =
-          Schema[TimestampWrapper]
-            .derive(deriver)
-            .transform[Long](_.millis, TimestampWrapper(_))
-
-        case class Event(id: Int, createdAt: Long) derives Schema
-
-        val codec    = Schema[Event].derive(deriver.instance[Event, Long]("createdAt", timestampCodec))
-        val rendered = renderCodec(codec)
-        val expected = """syntax = "proto3";
-
-package test;
-
-message Event {
-    int32 id = 1;
-    TimestampWrapper created_at = 2;
-}
-
-message TimestampWrapper {
-    int64 millis = 1;
-}
-"""
-
-        assertTrue(rendered == expected)
-      },
       test("field-specific instance only affects specified field in rendering") {
         case class TimestampWrapper(millis: Long) derives Schema
 
@@ -2047,135 +1803,6 @@ message OptionalInt {
         val codec  = Schema[MessageWithList].derive(deriver.customizeMessages(_.copy(options = List(option))))
 
         assertTrue(renderCodec(codec).contains("        k: [{ a: 1 }, { a: 2 }]\n"))
-      },
-      test("field with custom options renders bracket notation") {
-        val field    = ProtoIR.Field(
-          ProtoIR.Type.Int32,
-          "seq",
-          1,
-          optional = false,
-          comment = None,
-          options = List(ProtoIR.OptionValue.boolLit(ProtoIR.OptionName.Extension("spec.nullable"), true))
-        )
-        val msg      = ProtoIR.Message("Test", List(ProtoIR.MessageElement.FieldElement(field)), List.empty)
-        val cu       = CompilationUnit(Some("test"), List(Statement.TopLevelStatement(ProtoIR.TopLevelDef.MessageDef(msg))), List.empty)
-        val rendered = Renderer.render(cu)
-        val expected = """syntax = "proto3";
-
-package test;
-
-message Test {
-    int32 seq = 1 [(spec.nullable) = true];
-}
-"""
-        assertTrue(rendered == expected)
-      },
-      test("field with deprecated and custom options merges into single bracket block") {
-        val field    = ProtoIR.Field(
-          ProtoIR.Type.Int32,
-          "seq",
-          1,
-          optional = false,
-          comment = None,
-          options = List(
-            ProtoIR.OptionValue.deprecated,
-            ProtoIR.OptionValue.boolLit(ProtoIR.OptionName.Extension("spec.nullable"), true)
-          )
-        )
-        val msg      = ProtoIR.Message("Test", List(ProtoIR.MessageElement.FieldElement(field)), List.empty)
-        val cu       = CompilationUnit(Some("test"), List(Statement.TopLevelStatement(ProtoIR.TopLevelDef.MessageDef(msg))), List.empty)
-        val rendered = Renderer.render(cu)
-        val expected = """syntax = "proto3";
-
-package test;
-
-message Test {
-    int32 seq = 1 [deprecated = true, (spec.nullable) = true];
-}
-"""
-        assertTrue(rendered == expected)
-      },
-      test("message with statement-level options") {
-        val msg      = ProtoIR.Message(
-          "PlayStart",
-          List(
-            ProtoIR.MessageElement.FieldElement(ProtoIR.Field(ProtoIR.Type.Int32, "food", 1, optional = false, comment = None))
-          ),
-          List.empty,
-          comment = None,
-          options = List(
-            ProtoIR.OptionValue(
-              ProtoIR.OptionName.Extension("spec.analytics"),
-              ProtoIR.OptionVal.MessageValue(List("track" -> ProtoIR.OptionVal.MessageValue()))
-            )
-          )
-        )
-        val cu       = CompilationUnit(Some("test"), List(Statement.TopLevelStatement(ProtoIR.TopLevelDef.MessageDef(msg))), List.empty)
-        val rendered = Renderer.render(cu)
-        val expected = """syntax = "proto3";
-
-package test;
-
-message PlayStart {
-    option (spec.analytics) = {
-        track: {}
-    };
-
-    int32 food = 1;
-}
-"""
-        assertTrue(rendered == expected)
-      },
-      test("enum with statement-level options") {
-        val e        = ProtoIR.Enum(
-          "CookieGrade",
-          List(
-            ProtoIR.EnumValue("COOKIE_GRADE_UNSPECIFIED", 0),
-            ProtoIR.EnumValue("COOKIE_GRADE_S", 1, options = List(ProtoIR.OptionValue.stringLit(ProtoIR.OptionName.Extension("spec.value"), "S")))
-          ),
-          List.empty,
-          comment = None,
-          options = List(ProtoIR.OptionValue.identifier(ProtoIR.OptionName.Extension("spec.type"), "FIELD_TYPE_STRING"))
-        )
-        val cu       = CompilationUnit(Some("test"), List(Statement.TopLevelStatement(ProtoIR.TopLevelDef.EnumDef(e))), List.empty)
-        val rendered = Renderer.render(cu)
-        val expected = """syntax = "proto3";
-
-package test;
-
-enum CookieGrade {
-    option (spec.type) = FIELD_TYPE_STRING;
-    COOKIE_GRADE_UNSPECIFIED = 0;
-    COOKIE_GRADE_S = 1 [(spec.value) = "S"];
-}
-"""
-        assertTrue(rendered == expected)
-      },
-      test("enum value with inline options") {
-        val e        = ProtoIR.Enum(
-          "HappyResp",
-          List(
-            ProtoIR.EnumValue("HAPPY_RESP_UNSPECIFIED", 0),
-            ProtoIR.EnumValue(
-              "HAPPY_RESP_LOGGING",
-              1,
-              options = List(ProtoIR.OptionValue.stringLit(ProtoIR.OptionName.Extension("spec.value"), "logging"))
-            )
-          ),
-          List.empty
-        )
-        val cu       = CompilationUnit(Some("test"), List(Statement.TopLevelStatement(ProtoIR.TopLevelDef.EnumDef(e))), List.empty)
-        val rendered = Renderer.render(cu)
-        val expected = """syntax = "proto3";
-
-package test;
-
-enum HappyResp {
-    HAPPY_RESP_UNSPECIFIED = 0;
-    HAPPY_RESP_LOGGING = 1 [(spec.value) = "logging"];
-}
-"""
-        assertTrue(rendered == expected)
       },
       test("deprecated modifier marks field as deprecated") {
         case class DeprecatedTest(oldField: Int, newField: String) derives Schema

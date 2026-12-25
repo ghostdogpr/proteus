@@ -106,10 +106,7 @@ object ProtoDiffSpec extends ZIOSpecDefault {
         val old     = parse("""syntax = "proto3"; message Foo { string name = 1; int32 id = 2; }""")
         val nw      = parse("""syntax = "proto3"; message Foo { string name = 1; reserved 2; }""")
         val changes = ProtoDiff.diff(old, nw)
-        assertTrue(
-          changes.contains(FieldRemoved(List("Foo"), "id", 2, numberReserved = true)),
-          changes.contains(ReservedAdded(List("Foo"), Reserved.Number(2)))
-        )
+        assertTrue(changes == List(FieldRemoved(List("Foo"), "id", 2, numberReserved = true), ReservedAdded(List("Foo"), Reserved.Number(2))))
       },
       test("field number changed") {
         val old = parse("""syntax = "proto3"; message Foo { string name = 1; }""")
@@ -177,10 +174,7 @@ object ProtoDiffSpec extends ZIOSpecDefault {
         val old     = parse("""syntax = "proto3"; message Foo { string name = 1; }""")
         val nw      = parse("""syntax = "proto3"; message Foo { int32 id = 2; }""")
         val changes = ProtoDiff.diff(old, nw)
-        assertTrue(
-          changes.contains(FieldRemoved(List("Foo"), "name", 1, numberReserved = false)),
-          changes.contains(FieldAdded(List("Foo"), "id", 2))
-        )
+        assertTrue(changes == List(FieldRemoved(List("Foo"), "name", 1, numberReserved = false), FieldAdded(List("Foo"), "id", 2)))
       },
       test("field order changed") {
         val old     = parse(
@@ -217,10 +211,7 @@ object ProtoDiffSpec extends ZIOSpecDefault {
             |""".stripMargin
         )
         val changes = ProtoDiff.diff(old, nw)
-        assertTrue(
-          changes.contains(FieldAdded(List("Foo"), "email", 2)),
-          changes.contains(FieldAdded(List("Foo"), "phone", 3))
-        )
+        assertTrue(changes == List(FieldAdded(List("Foo"), "email", 2), FieldAdded(List("Foo"), "phone", 3)))
       },
       test("oneof removed") {
         val old     = parse(
@@ -234,8 +225,10 @@ object ProtoDiffSpec extends ZIOSpecDefault {
         val nw      = parse("""syntax = "proto3"; message Foo { string name = 1; }""")
         val changes = ProtoDiff.diff(old, nw)
         assertTrue(
-          changes.contains(FieldRemoved(List("Foo"), "email", 2, numberReserved = false)),
-          changes.contains(FieldRemoved(List("Foo"), "phone", 3, numberReserved = false))
+          changes == List(
+            FieldRemoved(List("Foo"), "email", 2, numberReserved = false),
+            FieldRemoved(List("Foo"), "phone", 3, numberReserved = false)
+          )
         )
       },
       test("field moved into oneof") {
@@ -281,8 +274,10 @@ object ProtoDiffSpec extends ZIOSpecDefault {
         )
         val changes = ProtoDiff.diff(old, nw)
         assertTrue(
-          changes.contains(FieldOneOfChanged(List("Foo"), "email", 2, Some("alpha"), Some("beta"))),
-          changes.contains(FieldOneOfChanged(List("Foo"), "phone", 3, Some("beta"), Some("alpha")))
+          changes == List(
+            FieldOneOfChanged(List("Foo"), "email", 2, Some("alpha"), Some("beta")),
+            FieldOneOfChanged(List("Foo"), "phone", 3, Some("beta"), Some("alpha"))
+          )
         )
       },
       test("oneof renamed: collapses per-field moves into a single OneOfRenamed") {
@@ -410,46 +405,46 @@ object ProtoDiffSpec extends ZIOSpecDefault {
         val old     = parse("""syntax = "proto3";""")
         val nw      = parse("""syntax = "proto3"; message Req {} message Resp {} service Svc { rpc Get(Req) returns (Resp); }""")
         val changes = ProtoDiff.diff(old, nw)
-        assertTrue(
-          changes.contains(ServiceAdded(Nil, "Svc"))
-        )
+        assertTrue(changes.contains(ServiceAdded(Nil, "Svc")))
       },
       test("service removed") {
         val old = parse("""syntax = "proto3"; message Req {} message Resp {} service Svc { rpc Get(Req) returns (Resp); }""")
         val nw  = parse("""syntax = "proto3"; message Req {} message Resp {}""")
-        assertTrue(ProtoDiff.diff(old, nw).contains(ServiceRemoved(Nil, "Svc")))
+        assertTrue(ProtoDiff.diff(old, nw) == List(ServiceRemoved(Nil, "Svc")))
       },
       test("rpc added") {
         val old = parse("""syntax = "proto3"; message Req {} message Resp {} service Svc { rpc Get(Req) returns (Resp); }""")
         val nw  = parse(
           """syntax = "proto3"; message Req {} message Resp {} service Svc { rpc Get(Req) returns (Resp); rpc Put(Req) returns (Resp); }"""
         )
-        assertTrue(ProtoDiff.diff(old, nw).contains(RpcAdded(List("Svc"), "Put")))
+        assertTrue(ProtoDiff.diff(old, nw) == List(RpcAdded(List("Svc"), "Put")))
       },
       test("rpc removed") {
         val old = parse(
           """syntax = "proto3"; message Req {} message Resp {} service Svc { rpc Get(Req) returns (Resp); rpc Put(Req) returns (Resp); }"""
         )
         val nw  = parse("""syntax = "proto3"; message Req {} message Resp {} service Svc { rpc Get(Req) returns (Resp); }""")
-        assertTrue(ProtoDiff.diff(old, nw).contains(RpcRemoved(List("Svc"), "Put")))
+        assertTrue(ProtoDiff.diff(old, nw) == List(RpcRemoved(List("Svc"), "Put")))
       },
       test("rpc request type changed") {
         val old = parse("""syntax = "proto3"; message A {} message B {} service Svc { rpc Get(A) returns (A); }""")
         val nw  = parse("""syntax = "proto3"; message A {} message B {} service Svc { rpc Get(B) returns (A); }""")
-        assertTrue(ProtoDiff.diff(old, nw).contains(RpcRequestTypeChanged(List("Svc"), "Get", "A", "B")))
+        assertTrue(ProtoDiff.diff(old, nw) == List(RpcRequestTypeChanged(List("Svc"), "Get", "A", "B")))
       },
       test("rpc response type changed") {
         val old = parse("""syntax = "proto3"; message A {} message B {} service Svc { rpc Get(A) returns (A); }""")
         val nw  = parse("""syntax = "proto3"; message A {} message B {} service Svc { rpc Get(A) returns (B); }""")
-        assertTrue(ProtoDiff.diff(old, nw).contains(RpcResponseTypeChanged(List("Svc"), "Get", "A", "B")))
+        assertTrue(ProtoDiff.diff(old, nw) == List(RpcResponseTypeChanged(List("Svc"), "Get", "A", "B")))
       },
       test("rpc streaming changed") {
         val old     = parse("""syntax = "proto3"; message A {} service Svc { rpc Get(A) returns (A); }""")
         val nw      = parse("""syntax = "proto3"; message A {} service Svc { rpc Get(stream A) returns (stream A); }""")
         val changes = ProtoDiff.diff(old, nw)
         assertTrue(
-          changes.contains(RpcStreamingChanged(List("Svc"), "Get", "request", wasStreaming = false)),
-          changes.contains(RpcStreamingChanged(List("Svc"), "Get", "response", wasStreaming = false))
+          changes == List(
+            RpcStreamingChanged(List("Svc"), "Get", "request", wasStreaming = false),
+            RpcStreamingChanged(List("Svc"), "Get", "response", wasStreaming = false)
+          )
         )
       }
     ),
@@ -699,10 +694,7 @@ object ProtoDiffSpec extends ZIOSpecDefault {
         )
         val changes = ProtoDiff.diffFiles(old, nw)
         assertTrue(
-          changes.contains(MessageMoved(List("b.proto"), "Common", "a.proto", "b.proto")),
-          changes.contains(FieldAdded(List("b.proto", "Common"), "id", 2)),
-          !changes.exists(_.isInstanceOf[MessageRemoved]),
-          !changes.exists(_.isInstanceOf[MessageAdded])
+          changes == List(MessageMoved(List("b.proto"), "Common", "a.proto", "b.proto"), FieldAdded(List("b.proto", "Common"), "id", 2))
         )
       },
       test("cross-file move not detected when name moves to same file (just rename detection within file)") {
@@ -794,7 +786,7 @@ object ProtoDiffSpec extends ZIOSpecDefault {
         val nw      = Map("api.proto" -> parse("""syntax = "proto3"; message Req { OtherExternal x = 1; }"""))
         val changes = ProtoDiff.diffFiles(old, nw)
         assertTrue(
-          changes.contains(FieldTypeChanged(List("api.proto", "Req"), "x", 1, Type.RefType("SomeExternal"), Type.RefType("OtherExternal")))
+          changes == List(FieldTypeChanged(List("api.proto", "Req"), "x", 1, Type.RefType("SomeExternal"), Type.RefType("OtherExternal")))
         )
       }
     )

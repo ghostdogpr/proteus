@@ -7,12 +7,12 @@ import scala.jdk.CollectionConverters.*
 
 import zio.test.*
 
-import proteus.{Change, CompatMode, ProtoDiff}
+import proteus.{Change, CompatMode}
 
 /**
   * End-to-end tests driven by scenarios under `src/test/resources/scenarios/`.
   *
-  * Each scenario is a directory with `old/` and `new/` subdirectories plus expected outputs:
+  * Each scenario is a directory with `old/` and `new/` subdirectories, or `old.proto` and `new.proto`, plus expected outputs:
   * `expected.txt` (text format), `expected.md` (markdown), and `expected.json` (JSON).
   * The test loads both proto trees, computes the diff, formats it for each format the
   * CLI supports, and asserts the output matches the corresponding fixture exactly.
@@ -28,20 +28,10 @@ object IntegrationSpec extends ZIOSpecDefault {
     new String(Files.readAllBytes(scenario.resolve(name)), StandardCharsets.UTF_8)
 
   private def computeChanges(scenario: Path): (List[Change], Boolean) = {
-    val oldDir   = scenario.resolve("old")
-    val newDir   = scenario.resolve("new")
-    val oldFiles = ProtoFiles.load(oldDir).fold(err => throw new RuntimeException(err), identity)
-    val newFiles = ProtoFiles.load(newDir).fold(err => throw new RuntimeException(err), identity)
-    val byFile   = Files.isDirectory(oldDir) && Files.isDirectory(newDir) && (oldFiles.size > 1 || newFiles.size > 1)
-    val changes  =
-      if (byFile) ProtoDiff.diffFiles(oldFiles, newFiles)
-      else {
-        // Single-file scenarios: bypass diffFiles to avoid file-segment polluting the path
-        val oldUnit = oldFiles.values.head
-        val newUnit = newFiles.values.head
-        ProtoDiff.diff(oldUnit, newUnit)
-      }
-    (changes, byFile)
+    val suffix = if (Files.exists(scenario.resolve("old.proto"))) ".proto" else ""
+    ProtoFiles
+      .resolvePair(scenario.resolve(s"old$suffix").toString, scenario.resolve(s"new$suffix").toString)
+      .fold(err => throw new RuntimeException(err), Main.compare)
   }
 
   def spec = suite("IntegrationSpec")(

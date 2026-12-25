@@ -6,11 +6,7 @@ import proteus.ProtoIR.*
   * Computes structural changes between two proto3 [[ProtoIR.CompilationUnit]] definitions.
   *
   * Changes are returned as a mode-independent list. Use [[severity]] to classify
-  * each change as Error / Warning / Info under a chosen [[CompatMode]]:
-  *
-  *   - [[CompatMode.Wire]]     &ndash; field numbers, wire types, enum value numbers matter.
-  *   - [[CompatMode.Source]]   &ndash; field names, type names, declaration order matter.
-  *   - [[CompatMode.Strictest]] &ndash; max(wire, source) severity.
+  * each change as Error / Warning / Info under a chosen [[CompatMode]].
   *
   * {{{
   * val changes = ProtoDiff.diff(oldUnit, newUnit)
@@ -108,8 +104,8 @@ object ProtoDiff {
     * Computes all changes between two groups of proto files keyed by relative path.
     *
     * Top-level messages and enums that appear in different files between old and new but have the
-    * same name and identical structure are reported as [[Change.MessageMoved]] / [[Change.EnumMoved]]
-    * instead of remove + add.
+    * same name are reported as [[Change.MessageMoved]] / [[Change.EnumMoved]] instead of remove + add,
+    * together with the structural changes made to them.
     *
     * @param oldFiles old file map (relative path -> compilation unit).
     * @param newFiles new file map.
@@ -130,11 +126,6 @@ object ProtoDiff {
     resolveTypeRefChanges(afterMoves, oldRegistry, newRegistry)
   }
 
-  /**
-    * Detects top-level message/enum moves across files: if a top-level type with the same name and
-    * identical structure was removed from old-file-A and added in new-file-B, replace the pair with
-    * a single Move change.
-    */
   private def detectCrossFileMoves(
     changes: List[Change],
     oldFiles: Map[String, CompilationUnit],

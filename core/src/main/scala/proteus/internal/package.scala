@@ -41,17 +41,13 @@ private[proteus] def toSnakeCase(s: String): String =
 private[proteus] def toUpperSnakeCase(s: String): String =
   separateWords(s).toUpperCase
 
-private[proteus] def toCamelCase(s: String): String =
-  s.split("_").toList match {
-    case Nil          => ""
-    case head :: tail => head.toLowerCase + tail.map(_.capitalize).mkString
-  }
+private[proteus] def toCamelCase(s: String): String = {
+  val (first, rest) = s.split("_").splitAt(1)
+  (first.map(_.toLowerCase) ++ rest.map(_.capitalize)).mkString
+}
 
 private[proteus] def toUpperCamelCase(s: String): String =
-  s.split("_").toList match {
-    case Nil   => ""
-    case parts => parts.map(_.capitalize).mkString
-  }
+  s.split("_").map(_.capitalize).mkString
 
 private[proteus] def encodeNestedIn(fullName: String): String      =
   s"$nestedInModifierPrefix$fullName"
