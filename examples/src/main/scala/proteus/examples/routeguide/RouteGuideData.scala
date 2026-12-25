@@ -15,7 +15,6 @@ object RouteGuideData {
     Feature("La Guardia Airport (LGA), Flushing, NY 11371, USA", Point(407109817, -738648902))
   )
 
-  // Helper methods for calculations
   def toRadians(degrees: Int): Double = degrees * Math.PI / 180.0 / 1e7
 
   def calcDistance(start: Point, end: Point): Int = {
@@ -31,10 +30,10 @@ object RouteGuideData {
       Math.cos(lat1) * Math.cos(lat2) *
       Math.sin(deltaLon / 2) * Math.sin(deltaLon / 2)
 
-    val c           = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-    val earthRadius = 6371000 // Earth radius in meters
+    val c                 = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+    val earthRadiusMeters = 6371000
 
-    (earthRadius * c).toInt
+    (earthRadiusMeters * c).toInt
   }
 
   def findFeature(point: Point): Feature =

@@ -1,46 +1,20 @@
 package proteus.examples.routeguide.zio
 
-import java.util.concurrent.TimeUnit
-
-import io.grpc.{ManagedChannel, ManagedChannelBuilder}
 import zio.*
 import zio.stream.*
 
 import proteus.client.ZioClientBackend
 import proteus.examples.routeguide.*
 
-class RouteGuideClient(host: String, port: Int) {
-  val channelResource: ZIO[Scope, Throwable, ManagedChannel] =
-    ZIO.acquireRelease(
-      ZIO.attempt(ManagedChannelBuilder.forAddress(host, port).usePlaintext().build())
-    )(channel => ZIO.attemptBlocking(channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)).ignoreLogged)
-
+class RouteGuideClient(backend: ZioClientBackend) {
   def getFeature(point: Point): Task[Feature] =
-    ZIO.scoped {
-      for {
-        channel <- channelResource
-        backend  = ZioClientBackend(channel)
-        result  <- backend.client(getFeatureRpc, routeGuideService)(point)
-      } yield result
-    }
+    backend.client(getFeatureRpc, routeGuideService)(point)
 
   def listFeatures(rectangle: Rectangle): Task[List[Feature]] =
-    ZIO.scoped {
-      for {
-        channel  <- channelResource
-        backend   = ZioClientBackend(channel)
-        features <- backend.client(listFeaturesRpc, routeGuideService)(rectangle).runCollect
-      } yield features.toList
-    }
+    backend.client(listFeaturesRpc, routeGuideService)(rectangle).runCollect.map(_.toList)
 
   def recordRoute(points: List[Point]): Task[RouteSummary] =
-    ZIO.scoped {
-      for {
-        channel <- channelResource
-        backend  = ZioClientBackend(channel)
-        result  <- backend.client(recordRouteRpc, routeGuideService)(ZStream.fromIterable(points))
-      } yield result
-    }
+    backend.client(recordRouteRpc, routeGuideService)(ZStream.fromIterable(points))
 
   def routeChat(): Task[List[RouteNote]] = {
     val notes = List(
@@ -50,13 +24,7 @@ class RouteGuideClient(host: String, port: Int) {
       RouteNote(Point(0, 1), "Third message at (0,1)")
     )
 
-    ZIO.scoped {
-      for {
-        channel   <- channelResource
-        backend    = ZioClientBackend(channel)
-        responses <- backend.client(routeChatRpc, routeGuideService)(ZStream.fromIterable(notes)).runCollect
-      } yield responses.toList
-    }
+    backend.client(routeChatRpc, routeGuideService)(ZStream.fromIterable(notes)).runCollect.map(_.toList)
   }
 
   val runDemo: Task[Unit] =

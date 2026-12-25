@@ -1,45 +1,20 @@
 package proteus.examples.routeguide.kyo
 
-import java.util.concurrent.TimeUnit
-
-import io.grpc.{ManagedChannel, ManagedChannelBuilder, StatusException}
+import io.grpc.StatusException
 import kyo.*
 
 import proteus.client.KyoClientBackend
 import proteus.examples.routeguide.*
 
-class RouteGuideClient(host: String, port: Int) {
-  val channelResource: ManagedChannel < (Scope & Async) =
-    Scope.acquireRelease(
-      Sync.defer(ManagedChannelBuilder.forAddress(host, port).usePlaintext().build())
-    )(channel => Sync.defer(channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)))
-
+class RouteGuideClient(backend: KyoClientBackend) {
   def getFeature(point: Point): Feature < (Async & Abort[StatusException]) =
-    Scope.run {
-      for {
-        channel <- channelResource
-        backend  = KyoClientBackend(channel)
-        result  <- backend.client(getFeatureRpc, routeGuideService)(point)
-      } yield result
-    }
+    backend.client(getFeatureRpc, routeGuideService)(point)
 
   def listFeatures(rectangle: Rectangle): List[Feature] < (Async & Abort[StatusException]) =
-    Scope.run {
-      for {
-        channel  <- channelResource
-        backend   = KyoClientBackend(channel)
-        features <- backend.client(listFeaturesRpc, routeGuideService)(rectangle).run
-      } yield features.toList
-    }
+    Scope.run(backend.client(listFeaturesRpc, routeGuideService)(rectangle).run).map(_.toList)
 
   def recordRoute(points: List[Point]): RouteSummary < (Async & Abort[StatusException]) =
-    Scope.run {
-      for {
-        channel <- channelResource
-        backend  = KyoClientBackend(channel)
-        result  <- backend.client(recordRouteRpc, routeGuideService)(Stream.init(points))
-      } yield result
-    }
+    backend.client(recordRouteRpc, routeGuideService)(Stream.init(points))
 
   def routeChat(): List[RouteNote] < (Async & Abort[StatusException]) = {
     val notes = List(
@@ -49,13 +24,7 @@ class RouteGuideClient(host: String, port: Int) {
       RouteNote(Point(0, 1), "Third message at (0,1)")
     )
 
-    Scope.run {
-      for {
-        channel   <- channelResource
-        backend    = KyoClientBackend(channel)
-        responses <- backend.client(routeChatRpc, routeGuideService)(Stream.init(notes)).run
-      } yield responses.toList
-    }
+    Scope.run(backend.client(routeChatRpc, routeGuideService)(Stream.init(notes)).run).map(_.toList)
   }
 
   val runDemo: Unit < (Async & Abort[StatusException]) =

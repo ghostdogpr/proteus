@@ -1,40 +1,19 @@
 package proteus.examples.routeguide.ox
 
-import java.util.concurrent.TimeUnit
-
-import io.grpc.{ManagedChannel, ManagedChannelBuilder}
 import ox.flow.Flow
 
 import proteus.client.OxClientBackend
 import proteus.examples.routeguide.*
 
-class RouteGuideClient(host: String, port: Int) {
-  private def withChannel[T](f: ManagedChannel => T): T = {
-    val channel = ManagedChannelBuilder.forAddress(host, port).usePlaintext().build()
-    try f(channel)
-    finally channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-  }
-
+class RouteGuideClient(backend: OxClientBackend) {
   def getFeature(point: Point): Feature =
-    withChannel { channel =>
-      val backend = OxClientBackend(channel)
-      val client  = backend.client(getFeatureRpc, routeGuideService)
-      client(point)
-    }
+    backend.client(getFeatureRpc, routeGuideService)(point)
 
   def listFeatures(rectangle: Rectangle): List[Feature] =
-    withChannel { channel =>
-      val backend = OxClientBackend(channel)
-      val client  = backend.client(listFeaturesRpc, routeGuideService)
-      client(rectangle).runToList()
-    }
+    backend.client(listFeaturesRpc, routeGuideService)(rectangle).runToList()
 
   def recordRoute(points: List[Point]): RouteSummary =
-    withChannel { channel =>
-      val backend = OxClientBackend(channel)
-      val client  = backend.client(recordRouteRpc, routeGuideService)
-      client(Flow.fromIterable(points))
-    }
+    backend.client(recordRouteRpc, routeGuideService)(Flow.fromIterable(points))
 
   def routeChat(): List[RouteNote] = {
     val notes = List(
@@ -44,11 +23,7 @@ class RouteGuideClient(host: String, port: Int) {
       RouteNote(Point(0, 1), "Third message at (0,1)")
     )
 
-    withChannel { channel =>
-      val backend = OxClientBackend(channel)
-      val client  = backend.client(routeChatRpc, routeGuideService)
-      client(Flow.fromIterable(notes)).runToList()
-    }
+    backend.client(routeChatRpc, routeGuideService)(Flow.fromIterable(notes)).runToList()
   }
 
   def runDemo(): Unit = {

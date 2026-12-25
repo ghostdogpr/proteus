@@ -56,7 +56,7 @@ proteus-diff v0.1.0 v0.2.0          # compare two releases
 Mix git refs and filesystem paths freely. Passing `.` or any directory path for the "new" side compares against your current working tree, so you can preview uncommitted changes before committing.
 :::
 
-Resolution rule: if the argument exists as a file or directory, it's treated as a filesystem path. Otherwise, proteus-diff tries to resolve it as a git ref with `git rev-parse`. If neither works, you get an error.
+Resolution rule: if the argument exists as a file or directory, it's treated as a filesystem path. Otherwise, proteus-diff tries to read it as a git ref. If neither works, you get an error.
 
 A git ref is read from the directory given as the other argument, so `proteus-diff HEAD ./proto` compares `proto/` at `HEAD` with its current state. When the other argument is also a ref, both are read from the current directory.
 
@@ -100,13 +100,12 @@ proteus-diff old.proto new.proto -m wire
 Changes are grouped by file, then by enclosing message/enum/service. Within each group, entries are sorted with errors first. Each entry shows the severity, the change kind in brackets (the same name you'd use with `-o`), and a description:
 
 ```
-Proto changes (3): 1 error, 1 warning, 1 info
+Proto changes (2): 1 error, 1 warning, 0 info
 
 user.proto
-  User (3)
+  User (2)
     error [FieldRemoved] field 'email' removed
     warning [FieldAdded] field 'phone' added
-    info [CommentChanged] comment changed on 'User'
 ```
 
 When connected to a terminal, the file header is bold cyan, the type name is bold, and the severity word is colored red / yellow / blue. Colors are auto-disabled when piped, so the change kind in brackets stays the primary lookup key for `-o` overrides.
@@ -116,7 +115,7 @@ When connected to a terminal, the file header is bold cyan, the type name is bol
 Use `-f json` for machine-consumable output:
 
 ```bash
-proteus-diff old.proto new.proto -f json
+proteus-diff old/ new/ -f json
 ```
 
 ```json
@@ -137,11 +136,10 @@ proteus-diff main HEAD -f markdown
 ```
 
 ```markdown
-## Proto changes (3)
+## Proto changes (2)
 
 - 🔴 1 error
 - 🟡 1 warning
-- 🔵 1 info
 
 ### `user.proto`
 
@@ -149,7 +147,6 @@ proteus-diff main HEAD -f markdown
 
 - 🔴 **FieldRemoved** — field 'email' removed
 - 🟡 **FieldAdded** — field 'phone' added
-- 🔵 **CommentChanged** — comment changed on 'User'
 ```
 
 The structure mirrors the text format: H3 per file, H4 per enclosing message/enum/service, errors first within each group. File-level events (`FileAdded`/`FileRemoved`/`PackageChanged`/import changes) appear directly under the file heading, before any type sub-sections.
@@ -243,7 +240,7 @@ proteus-diff old/ new/ -m source -o source.FieldRenamed=info
 
 ## Notes on detection
 
-- **Message / enum renames** are detected by comparing the full structure (fields, values, options). A renamed type with identical contents is reported as `MessageRenamed` / `EnumRenamed` rather than add + remove.
+- **Message / enum renames** are detected by comparing the full structure (fields and values). A renamed type with identical contents is reported as `MessageRenamed` / `EnumRenamed` rather than add + remove.
 - **Cross-file moves** are detected when comparing directories: a top-level type that moved between files is reported as `MessageMoved` / `EnumMoved`.
 - **Type-ref renames** (e.g. a field referring to a renamed message) are reported as `FieldTypeRefRenamed`, not `FieldTypeChanged`, so they don't block wire compatibility.
 - **Removing a field and reserving its number** is treated as a safe change on the wire axis: `FieldRemoved` / `EnumValueRemoved` drops from error to info when the same number appears in a `reserved` declaration in the new schema. Removing without reserving stays an error, since the number could later be reused with a different type and break existing clients.

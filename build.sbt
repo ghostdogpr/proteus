@@ -24,8 +24,7 @@ inThisBuild(
     homepage     := Some(uri("https://ghostdogpr.github.io/proteus/")),
     licenses     := List(License.Apache2),
     scmInfo      := Some(ScmInfo(uri("https://github.com/ghostdogpr/proteus/"), "scm:git:git@github.com:ghostdogpr/proteus.git")),
-    developers   := List(Developer("ghostdogpr", "Pierre Ricadat", "ghostdogpr@gmail.com", uri("https://github.com/ghostdogpr"))),
-    resolvers += Resolver.sonatypeCentralSnapshots
+    developers   := List(Developer("ghostdogpr", "Pierre Ricadat", "ghostdogpr@gmail.com", uri("https://github.com/ghostdogpr")))
   )
 )
 
@@ -68,12 +67,7 @@ lazy val tools = (projectMatrix in file("tools"))
   .settings(name := "proteus-tools")
   .settings(commonSettings)
   .settings(
-    libraryDependencies ++=
-      Seq(
-        "com.lihaoyi" %% "fastparse"    % fastparseVersion,
-        "dev.zio"     %% "zio-test"     % zioVersion % Test,
-        "dev.zio"     %% "zio-test-sbt" % zioVersion % Test
-      )
+    libraryDependencies += "com.lihaoyi" %% "fastparse" % fastparseVersion
   )
   .dependsOn(core % "compile->compile;test->test")
   .jvmPlatform(scalaVersions, mimaSettings)
@@ -236,7 +230,14 @@ lazy val examples = project
       scalapb.gen(scala3Sources = true) -> (Compile / sourceManaged).value / "scalapb"
     ),
     scalacOptions ++= Seq("-Wconf:msg=(discarded non-Unit):silent"),
-    generateProtos       := Def.uncached((Compile / runMain).toTask(" proteus.examples.greeter.ProtoGen").value)
+    generateProtos       := Def.uncached(
+      Def
+        .sequential(
+          (Compile / runMain).toTask(" proteus.examples.greeter.ProtoGen"),
+          (Compile / runMain).toTask(" proteus.examples.routeguide.ProtoGen")
+        )
+        .value
+    )
   )
   .dependsOn(zioGrpc, fs2Grpc, oxGrpc, kyoGrpc)
 
