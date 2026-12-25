@@ -3,7 +3,7 @@ package server
 
 import java.util.concurrent.atomic.AtomicReference
 
-import cats.effect.kernel.{Async, Deferred, Outcome}
+import cats.effect.kernel.{Async, Outcome}
 import cats.effect.std.{Dispatcher, Queue}
 import cats.syntax.all.*
 import fs2.Stream
@@ -29,28 +29,10 @@ class Fs2ServerBackend[F[_]: Async, G[_], Context](
   private val F        = Async[F]
   private val prefetch = math.max(prefetchN, 1)
 
-  final private class ReadySignal(call: ServerCall[?, ?]) {
-    private def mkDeferred(): Deferred[F, Unit] = Deferred.unsafe[F, Unit]
-
-    private val ref = new AtomicReference[Deferred[F, Unit]](mkDeferred())
-
-    val await: F[Unit] = F.defer {
-      // Capture deferred BEFORE the isReady check so a concurrent signal() is never lost.
-      val current = ref.get()
-      if (call.isReady) F.unit
-      else current.get
-    }
-
-    def signal(): Unit = {
-      val old = ref.getAndSet(mkDeferred())
-      dispatcher.unsafeRunAndForget(old.complete(()))
-    }
-  }
-
   private def sendStream[Resp](
     call: ServerCall[?, Resp],
     stream: Stream[F, Resp],
-    readySignal: ReadySignal
+    readySignal: Fs2ReadySignal[F]
   ): F[Unit] = F.defer {
     var headersSent = false
     stream
@@ -90,9 +72,6 @@ class Fs2ServerBackend[F[_]: Async, G[_], Context](
   private def forkScoped(scope: CallScope, effect: F[Unit]): Unit =
     scope.attach(dispatcher.unsafeRunCancelable(effect))
 
-  private def sendUnaryResponse[Response](call: ServerCall[?, Response], response: Response): F[Unit] =
-    F.delay(ServerBackend.sendUnaryResponse(call, response))
-
   def handler[Request, Response](
     rpc: ServerRpc[G, Stream[G, *], Tag, Context, Request, Response]
   ): ServerCallHandler[Request, Response] =
@@ -119,7 +98,7 @@ class Fs2ServerBackend[F[_]: Async, G[_], Context](
             val effect: F[Unit] =
               interceptor
                 .unary(c => logic(req, c))(using rpc.requestCodec, rpc.responseCodec)(req)(ctx)
-                .flatMap(sendUnaryResponse(call, _))
+                .flatMap(resp => F.delay(ServerBackend.sendUnaryResponse(call, resp)))
             forkScoped(scope, F.guaranteeCase(effect)(closeOnExit(call, responseMetadata)))
           }
 
@@ -137,7 +116,7 @@ class Fs2ServerBackend[F[_]: Async, G[_], Context](
         val scope            = new CallScope
         val responseMetadata = new Metadata()
         val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
-        val readySignal      = new ReadySignal(call)
+        val readySignal      = new Fs2ReadySignal[F](call.isReady, dispatcher)
         call.request(2)
 
         new UnaryInputListener[Request, Response](call) {
@@ -199,7 +178,7 @@ class Fs2ServerBackend[F[_]: Async, G[_], Context](
         val requestStream  = streamingRequestStream(call, queue)
         val responseEffect = interceptor
           .clientStreaming[Request, Response](req => c => logic(req, c))(using rpc.requestCodec, rpc.responseCodec)(requestStream)(ctx)
-        val effect         = responseEffect.flatMap(sendUnaryResponse(call, _))
+        val effect         = responseEffect.flatMap(resp => F.delay(ServerBackend.sendUnaryResponse(call, resp)))
         forkScoped(scope, F.guaranteeCase(effect)(closeOnExit(call, responseMetadata)))
 
         streamingInputListener(queue, scope, () => ())
@@ -216,7 +195,7 @@ class Fs2ServerBackend[F[_]: Async, G[_], Context](
         val scope            = new CallScope
         val responseMetadata = new Metadata()
         val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
-        val readySignal      = new ReadySignal(call)
+        val readySignal      = new Fs2ReadySignal[F](call.isReady, dispatcher)
         call.request(prefetch)
 
         val requestStream  = streamingRequestStream(call, queue)

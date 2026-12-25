@@ -50,38 +50,10 @@ class ZioClientBackend(channel: Channel, runtime: Runtime[Any], prefetchN: Int)
     protected def offer(a: Take[StatusException, Response]): Unit =
       Unsafe.unsafely(runtime.unsafe.run(queue.offer(a)).getOrThrowFiberFailure(): Unit)
 
-    override def onHeaders(headers: Metadata): Unit = ()
-
     override def onMessage(message: Response): Unit = offer(Take.single(message))
 
     override def onClose(status: Status, trailers: Metadata): Unit =
       if (status.isOk) offer(Take.end) else offer(Take.fail(new StatusException(status, trailers)))
-  }
-
-  final private class ClientReadySignal(call: ClientCall[?, ?]) {
-    private def mkPromise(): Promise[Nothing, Unit] =
-      Unsafe.unsafely(Promise.unsafe.make[Nothing, Unit](FiberId.None))
-
-    private val ref = new AtomicReference[Promise[Nothing, Unit]](mkPromise())
-
-    val await: UIO[Unit] = ZIO.suspendSucceed {
-      // Capture promise BEFORE the isReady check so a concurrent signal() is never lost.
-      val current = ref.get()
-      if (call.isReady) ZIO.unit
-      else current.await
-    }
-
-    def signal(): Unit = {
-      val old = ref.getAndSet(mkPromise())
-      Unsafe.unsafely(runtime.unsafe.run(old.succeed(())).getOrThrowFiberFailure(): Unit)
-    }
-  }
-
-  final private class BidiListener[Response](
-    queue: Queue[Take[StatusException, Response]],
-    val readySignal: ClientReadySignal
-  ) extends StreamingListener[Response](queue) {
-    override def onReady(): Unit = readySignal.signal()
   }
 
   // grpc-java throws on sendMessage/halfClose after cancel
@@ -163,7 +135,7 @@ class ZioClientBackend(channel: Channel, runtime: Runtime[Any], prefetchN: Int)
     requestStream: ZStream[Any, StatusException, Request]
   ): IO[StatusException, (Response, Metadata, Metadata)] = ZIO.suspendSucceed {
     val call        = channel.newCall(descriptor, options(CallOptions.DEFAULT))
-    val readySignal = new ClientReadySignal(call)
+    val readySignal = new ZioReadySignal(call.isReady, runtime)
     val listener    = new UnaryListener[Response] {
       override def onReady(): Unit = readySignal.signal()
     }
@@ -209,8 +181,10 @@ class ZioClientBackend(channel: Channel, runtime: Runtime[Any], prefetchN: Int)
       ZIO.suspendSucceed {
         val call        = channel.newCall(descriptor, options(CallOptions.DEFAULT))
         val queue       = Unsafe.unsafely(Queue.unsafe.unbounded[Take[StatusException, Response]](FiberId.None))
-        val readySignal = new ClientReadySignal(call)
-        val listener    = new BidiListener[Response](queue, readySignal)
+        val readySignal = new ZioReadySignal(call.isReady, runtime)
+        val listener    = new StreamingListener[Response](queue) {
+          override def onReady(): Unit = readySignal.signal()
+        }
         val cancellable = new CancellableCall(call)
 
         val sendAll = (requestStream.runForeach { req =>

@@ -63,7 +63,7 @@ sealed trait Rpc[Req, Resp] { self =>
     ProtobufCodec.findTopLevelDefs(requestCodec) ++ ProtobufCodec.findTopLevelDefs(responseCodec)
 
   /**
-    * Converts the RPC to a gRPC method descriptor for the reflection service.
+    * Converts the RPC to a gRPC method descriptor.
     */
   def toMethodDescriptor(service: Service[?]): MethodDescriptor[Request, Response] = {
     val fileDescriptor    = service.fileDescriptor
@@ -78,7 +78,7 @@ sealed trait Rpc[Req, Resp] { self =>
         case _: Rpc.ServerStreaming[?, ?] => MethodType.SERVER_STREAMING
         case _: Rpc.BidiStreaming[?, ?]   => MethodType.BIDI_STREAMING
       })
-      .setFullMethodName(MethodDescriptor.generateFullMethodName(service.packageName.fold(service.name)(s => s"$s.${service.name}"), name))
+      .setFullMethodName(MethodDescriptor.generateFullMethodName(service.fullyQualifiedName, name))
       .setSampledToLocalTracing(true)
       .setRequestMarshaller(ProtobufMarshaller[Request])
       .setResponseMarshaller(ProtobufMarshaller[Response])

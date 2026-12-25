@@ -50,45 +50,12 @@ class Fs2ClientBackend[F[_]: Async](channel: Channel, dispatcher: Dispatcher[F],
     protected def offer(a: Either[StatusException, Option[Response]]): Unit =
       dispatcher.unsafeRunSync(queue.offer(a))
 
-    override def onHeaders(headers: Metadata): Unit = ()
-
     override def onMessage(message: Response): Unit = offer(Right(Some(message)))
 
     override def onClose(status: Status, trailers: Metadata): Unit =
       if (status.isOk) offer(Right(None))
       else offer(Left(new StatusException(status, trailers)))
   }
-
-  final private class ClientReadySignal(call: ClientCall[?, ?]) {
-    private def mkDeferred(): Deferred[F, Unit] = Deferred.unsafe[F, Unit]
-
-    private val ref = new AtomicReference[Deferred[F, Unit]](mkDeferred())
-
-    val await: F[Unit] = F.defer {
-      // Capture deferred BEFORE the isReady check so a concurrent signal() is never lost.
-      val current = ref.get()
-      if (call.isReady) F.unit
-      else current.get
-    }
-
-    def signal(): Unit = {
-      val old = ref.getAndSet(mkDeferred())
-      dispatcher.unsafeRunAndForget(old.complete(()))
-    }
-  }
-
-  final private class BidiListener[Response](
-    queue: Queue[F, Either[StatusException, Option[Response]]],
-    val readySignal: ClientReadySignal
-  ) extends StreamingListener[Response](queue) {
-    override def onReady(): Unit = readySignal.signal()
-  }
-
-  private def fromDeferred[A](d: Deferred[F, Either[StatusException, A]]): F[A] =
-    d.get.flatMap {
-      case Right(a) => F.pure(a)
-      case Left(e)  => F.raiseError(e)
-    }
 
   private def unaryRun[Request, Response](
     descriptor: MethodDescriptor[Request, Response],
@@ -108,7 +75,7 @@ class Fs2ClientBackend[F[_]: Async](channel: Channel, dispatcher: Dispatcher[F],
         case Left(e)  =>
           F.delay(call.cancel("Failed to send unary request", e)) *> F.raiseError(ClientBackend.toStatusException(e))
         case Right(_) =>
-          F.onCancel(fromDeferred(listener.deferred), F.delay(call.cancel("Interrupted", null)))
+          F.onCancel(listener.deferred.get.rethrow, F.delay(call.cancel("Interrupted", null)))
       }
   }
 
@@ -151,7 +118,7 @@ class Fs2ClientBackend[F[_]: Async](channel: Channel, dispatcher: Dispatcher[F],
     requestStream: Stream[F, Request]
   ): F[(Response, Metadata, Metadata)] = F.defer {
     val call        = channel.newCall(descriptor, options(CallOptions.DEFAULT))
-    val readySignal = new ClientReadySignal(call)
+    val readySignal = new Fs2ReadySignal[F](call.isReady, dispatcher)
     val listener    = new UnaryListener[Response] {
       override def onReady(): Unit = readySignal.signal()
     }
@@ -182,7 +149,7 @@ class Fs2ClientBackend[F[_]: Async](channel: Channel, dispatcher: Dispatcher[F],
     // the sender as soon as the response arrives, to avoid pushing into a closed call.
     val raced: F[(Response, Metadata, Metadata)] =
       F.uncancelable { poll =>
-        F.racePair(send, poll(fromDeferred(listener.deferred))).flatMap {
+        F.racePair(send, poll(listener.deferred.get.rethrow)).flatMap {
           case Left((_, respFiber))            => respFiber.joinWith(F.never)
           case Right((sendFiber, respOutcome)) => sendFiber.cancel *> respOutcome.embedNever
         }
@@ -200,8 +167,10 @@ class Fs2ClientBackend[F[_]: Async](channel: Channel, dispatcher: Dispatcher[F],
       .eval(F.delay {
         val call        = channel.newCall(descriptor, options(CallOptions.DEFAULT))
         val queue       = dispatcher.unsafeRunSync(Queue.unbounded[F, Either[StatusException, Option[Response]]])
-        val readySignal = new ClientReadySignal(call)
-        val l           = new BidiListener[Response](queue, readySignal)
+        val readySignal = new Fs2ReadySignal[F](call.isReady, dispatcher)
+        val l           = new StreamingListener[Response](queue) {
+          override def onReady(): Unit = readySignal.signal()
+        }
         call.start(l, ClientBackend.copyMetadata(headers))
         call.request(prefetch)
         (call, queue, readySignal)

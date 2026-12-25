@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicReference
 import io.grpc.{Metadata, ServerCall, ServerCallHandler, Status, StatusException}
 import kyo.*
 import kyo.AllowUnsafe.embrace.danger
-import kyo.Result.{Failure, Panic, Success}
+import kyo.Result.{Error, Panic, Success}
 
 /**
   * A server backend that uses Kyo. Unary RPCs return `A < (Async & Abort[StatusException])`, streaming RPCs use [[kyo.Stream]].
@@ -38,17 +38,6 @@ class KyoServerBackend[S, Context](
     }
   }
 
-  final private class ReadySignal(call: ServerCall[?, ?]) {
-    private val readyEvents = Channel.Unsafe.init[Unit](1)
-
-    val await: Unit < Async =
-      Loop.whileTrue(Sync.defer(!call.isReady)) {
-        Abort.run[Closed](readyEvents.safe.take).unit
-      }
-
-    def signal(): Unit = { val _ = readyEvents.offer(()) }
-  }
-
   private def forkScoped(scope: CallScope, program: Unit < (Async & Abort[StatusException]))(
     onComplete: Result[StatusException, Unit] => Unit
   ): Unit = {
@@ -61,14 +50,13 @@ class KyoServerBackend[S, Context](
     result match {
       case Success(_)            => call.close(Status.OK, responseMetadata)
       case Panic(_: Interrupted) => call.close(Status.CANCELLED, responseMetadata)
-      case Failure(status)       => ServerBackend.closeCallWithError(call, status, responseMetadata)
-      case Panic(ex)             => ServerBackend.closeCallWithError(call, ex, responseMetadata)
+      case Error(ex)             => ServerBackend.closeCallWithError(call, ex, responseMetadata)
     }
 
   private def sendStream[Response](
     call: ServerCall[?, Response],
     responseStream: Stream[Response, Async & Abort[StatusException]],
-    readySignal: ReadySignal
+    readySignal: KyoReadySignal
   )(using Tag[Response]): Unit < (Async & Abort[StatusException]) =
     Sync.defer {
       var headersSent = false
@@ -148,7 +136,7 @@ class KyoServerBackend[S, Context](
         val scope            = new CallScope
         val responseMetadata = new Metadata()
         val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
-        val readySignal      = new ReadySignal(call)
+        val readySignal      = new KyoReadySignal(call.isReady)
         call.request(2)
 
         new UnaryInputListener[Request, Response](call) {
@@ -197,7 +185,7 @@ class KyoServerBackend[S, Context](
         val scope            = new CallScope
         val responseMetadata = new Metadata()
         val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
-        val readySignal      = new ReadySignal(call)
+        val readySignal      = new KyoReadySignal(call.isReady)
         val channel          = Channel.Unsafe.init[Request](prefetch)
         call.request(prefetch)
 
