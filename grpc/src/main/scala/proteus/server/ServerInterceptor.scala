@@ -32,7 +32,7 @@ trait ServerInterceptor[InitialUnary[_], Unary[_], InitialStreaming[_], Streamin
   def serverStreaming[Req: ProtobufCodec, Resp: ProtobufCodec](io: Context => Streaming[Resp]): (Req => InitialContext => InitialStreaming[Resp])
 
   /**
-    * Wraps the logic of a server streaming RPC to transform its context and wrapper types.
+    * Wraps the logic of a bidirectional streaming RPC to transform its context and wrapper types.
     */
   def bidiStreaming[Req: ProtobufCodec, Resp: ProtobufCodec](
     io: Streaming[Req] => Context => Streaming[Resp]

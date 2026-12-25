@@ -1,9 +1,7 @@
 package proteus
 package server
 
-import scala.util.control.NonFatal
-
-import io.grpc.{Metadata, ServerCall, ServerCallHandler, Status}
+import io.grpc.ServerCallHandler
 
 /**
   * A server backend that uses direct style to handle RPCs (no wrapper monad is used).
@@ -18,24 +16,7 @@ class DirectServerBackend[Context](interceptor: ServerContextInterceptor[[A] =>>
   def handler[Request, Response](rpc: ServerRpc[[A] =>> A, [A] =>> A, Tag, Context, Request, Response]): ServerCallHandler[Request, Response] =
     rpc match {
       case server.ServerRpc.Unary(rpc, logic) =>
-        new ServerCallHandler[Request, Response] {
-          def startCall(call: ServerCall[Request, Response], headers: Metadata): ServerCall.Listener[Request] = {
-            val responseMetadata = new Metadata()
-            val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
-            call.request(2)
-            new UnaryInputListener[Request, Response](call) {
-              protected def onRequest(req: Request): Unit =
-                try {
-                  val response =
-                    interceptor.unary(c => logic(req, c))(using rpc.requestCodec, rpc.responseCodec)(req)(ctx)
-                  ServerBackend.sendUnaryResponse(call, response)
-                  call.close(Status.OK, responseMetadata)
-                } catch {
-                  case NonFatal(ex) => ServerBackend.closeCallWithError(call, ex, responseMetadata)
-                }
-            }
-          }
-        }
+        ServerBackend.directUnaryHandler((req, ctx) => interceptor.unary(c => logic(req, c))(using rpc.requestCodec, rpc.responseCodec)(req)(ctx))
       case _                                  =>
         throw new UnsupportedOperationException("The direct backend only supports unary RPCs")
     }

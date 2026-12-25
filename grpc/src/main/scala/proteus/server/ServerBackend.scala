@@ -1,13 +1,15 @@
 package proteus
 package server
 
+import scala.util.control.NonFatal
+
 import io.grpc.{Metadata, ServerCall, ServerCallHandler, Status, StatusException, StatusRuntimeException}
 
 /**
   * An interface for a server backend that can handle RPCs.
   * The backend is parameterized by the type of unary and streaming RPCs it can handle, and the context type for the server.
   */
-trait ServerBackend[Unary[_], Streaming[_], Context] { self =>
+trait ServerBackend[Unary[_], Streaming[_], Context] {
   type Tag[A]
 
   def handler[Request, Response](rpc: ServerRpc[Unary, Streaming, Tag, Context, Request, Response]): ServerCallHandler[Request, Response]
@@ -18,9 +20,6 @@ object ServerBackend {
     call.sendHeaders(new Metadata())
     call.sendMessage(response)
   }
-
-  private[server] def closeCallWithError[Request, Response](call: ServerCall[Request, Response], ex: Throwable): Unit =
-    closeCallWithError(call, ex, new Metadata())
 
   /**
     * Merges any `StatusException` trailers into `responseMetadata` (preserving user-set headers) before closing.
@@ -38,4 +37,22 @@ object ServerBackend {
     if (trailers != null) responseMetadata.merge(trailers)
     call.close(status, responseMetadata)
   }
+
+  private[server] def directUnaryHandler[Request, Response](run: (Request, GrpcContext) => Response): ServerCallHandler[Request, Response] =
+    new ServerCallHandler[Request, Response] {
+      def startCall(call: ServerCall[Request, Response], headers: Metadata): ServerCall.Listener[Request] = {
+        val responseMetadata = new Metadata()
+        val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
+        call.request(2)
+        new UnaryInputListener[Request, Response](call) {
+          protected def onRequest(req: Request): Unit =
+            try {
+              sendUnaryResponse(call, run(req, ctx))
+              call.close(Status.OK, responseMetadata)
+            } catch {
+              case NonFatal(ex) => closeCallWithError(call, ex, responseMetadata)
+            }
+        }
+      }
+    }
 }

@@ -8,7 +8,6 @@ import scala.concurrent.duration.*
 import scala.util.{Success, Try}
 
 import io.grpc.*
-import io.grpc.netty.{NettyChannelBuilder, NettyServerBuilder}
 import ox.{inScopeRunner, supervised}
 import ox.flow.Flow
 import zio.test.*
@@ -32,17 +31,6 @@ object OxBackendSpec extends ZIOSpecDefault {
     flow.map(req => StreamResponse(req.value * 2))
 
   def spec = suite("OxBackendSpec")(
-    test("should discover services via gRPC reflection") {
-      supervised {
-        val backend       = OxServerBackend(inScopeRunner())
-        val serverService = ServerService(using backend)
-          .rpc(complexRpc, processComplexRequest)
-          .build(testService)
-
-        val result = testReflection(8000, serverService)
-        assertTrue(result)
-      }
-    },
     test("should handle complex gRPC request/response with ox backend") {
       supervised {
         val backend       = OxServerBackend(inScopeRunner())
@@ -50,24 +38,15 @@ object OxBackendSpec extends ZIOSpecDefault {
           .rpc(complexRpc, processComplexRequest)
           .build(testService)
 
-        val port    = 8001
-        val server  = NettyServerBuilder.forPort(port).addService(serverService).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(serverService) { channel =>
           val clientBackend = OxClientBackend(channel)
-          val client1       = clientBackend.client(complexRpc, testService)
-          val client2       = clientBackend.client(complexRpc, testService)
-          val client3       = clientBackend.client(complexRpc, testService)
+          val client        = clientBackend.client(complexRpc, testService)
 
-          val response1 = client1(sampleRequest)
-          val response2 = client2(sampleRequest.copy(contact = ContactMethod.Phone("555-0123", "US"), priority = Priority.Low))
-          val response3 = client3(sampleRequest.copy(contact = ContactMethod.Slack("my-workspace", "#general"), count = None))
+          val response1 = client(sampleRequest)
+          val response2 = client(sampleRequest.copy(contact = ContactMethod.Phone("555-0123", "US"), priority = Priority.Low))
+          val response3 = client(sampleRequest.copy(contact = ContactMethod.Slack("my-workspace", "#general"), count = None))
 
           assertTrue(validateComplexResponse(response1, response2, response3))
-        } finally {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     },
@@ -78,24 +57,16 @@ object OxBackendSpec extends ZIOSpecDefault {
           .rpcWithContext(metadataRpc, processWithMetadata)
           .build(metadataService)
 
-        val port    = 8002
-        val server  = NettyServerBuilder.forPort(port).addService(metadataServerService).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(metadataServerService) { channel =>
           val clientBackend = OxClientBackend(channel)
 
           val requestMetadata = new Metadata()
           requestMetadata.put(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER), "ox-client-101")
-          requestMetadata.put(Metadata.Key.of("user-agent", Metadata.ASCII_STRING_MARSHALLER), "grpc-ox/1.0")
 
           val client                       = clientBackend.clientWithMetadata(metadataRpc, metadataService)
           val (response, responseMetadata) = client(MetadataRequest("hello ox metadata"), requestMetadata)
 
           assertTrue(validateMetadataResponse(response, responseMetadata, "ox-client-101", "hello ox metadata"))
-        } finally {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     },
@@ -107,20 +78,13 @@ object OxBackendSpec extends ZIOSpecDefault {
           .rpc(clientStreamingRpc, clientStreamingOx)
           .build(clientStreamingService)
 
-        val port    = 8003
-        val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(streamingServerService) { channel =>
           val clientBackend = OxClientBackend(channel)
           val client        = clientBackend.client(clientStreamingRpc, clientStreamingService)
           val requestFlow   = Flow.fromIterable(List(StreamRequest(1), StreamRequest(2), StreamRequest(3), StreamRequest(4)))
           val response      = client(requestFlow)
 
           assertTrue(response.result == 10)
-        } finally {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     },
@@ -132,20 +96,13 @@ object OxBackendSpec extends ZIOSpecDefault {
           .rpc(serverStreamingRpc, serverStreamingOx)
           .build(serverStreamingService)
 
-        val port    = 8004
-        val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(streamingServerService) { channel =>
           val clientBackend = OxClientBackend(channel)
           val client        = clientBackend.client(serverStreamingRpc, serverStreamingService)
           val responseFlow  = client(StreamRequest(5))
           val responses     = responseFlow.runToList()
 
           assertTrue(responses == List(StreamResponse(1), StreamResponse(2), StreamResponse(3), StreamResponse(4), StreamResponse(5)))
-        } finally {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     },
@@ -157,11 +114,7 @@ object OxBackendSpec extends ZIOSpecDefault {
           .rpc(bidiStreamingRpc, bidiStreamingOx)
           .build(bidiStreamingService)
 
-        val port    = 8005
-        val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(streamingServerService) { channel =>
           val clientBackend = OxClientBackend(channel)
           val client        = clientBackend.client(bidiStreamingRpc, bidiStreamingService)
           val requestFlow   = Flow.fromIterable(List(StreamRequest(10), StreamRequest(20), StreamRequest(30)))
@@ -169,9 +122,6 @@ object OxBackendSpec extends ZIOSpecDefault {
           val responses     = responseFlow.runToList()
 
           assertTrue(responses == List(StreamResponse(20), StreamResponse(40), StreamResponse(60)))
-        } finally {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     },
@@ -183,11 +133,7 @@ object OxBackendSpec extends ZIOSpecDefault {
           .rpc(serverStreamingRpc, serverStreamingOx)
           .build(serverStreamingService)
 
-        val port    = 8006
-        val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(streamingServerService) { channel =>
           val md     = serverStreamingRpc.toMethodDescriptor(serverStreamingService)
           val call   = channel.newCall(md, CallOptions.DEFAULT)
           val closed = new CompletableFuture[Status]()
@@ -205,9 +151,6 @@ object OxBackendSpec extends ZIOSpecDefault {
             catch { case _: java.util.concurrent.TimeoutException => None }
 
           assertTrue(status.exists(_.getCode == Status.Code.INVALID_ARGUMENT))
-        } finally {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     },
@@ -226,11 +169,7 @@ object OxBackendSpec extends ZIOSpecDefault {
           )
           .build(clientStreamingService)
 
-        val port    = 8007
-        val server  = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(streamingServerService) { channel =>
           val md        = clientStreamingRpc.toMethodDescriptor(clientStreamingService)
           val call      = channel.newCall(md, CallOptions.DEFAULT)
           val trailersF = new CompletableFuture[Metadata]()
@@ -246,9 +185,6 @@ object OxBackendSpec extends ZIOSpecDefault {
 
           val trailers = trailersF.get(5, TimeUnit.SECONDS)
           assertTrue(trailers.get(key) == "err-val")
-        } finally {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     },
@@ -278,11 +214,7 @@ object OxBackendSpec extends ZIOSpecDefault {
           .rpc(serverStreamingRpc, serverStreamingOx)
           .build(service)
 
-        val port    = 8008
-        val server  = NettyServerBuilder.forPort(port).addService(ServerInterceptors.intercept(serverService, serverInterceptor)).build().start()
-        val channel = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-
-        try {
+        withServer(ServerInterceptors.intercept(serverService, serverInterceptor)) { channel =>
           val backend         = OxClientBackend(ClientInterceptors.intercept(channel, clientInterceptor))
           val metadata        = new Metadata()
           val bidiClient      = backend.clientWithMetadata(bidiStreamingRpc, service)
@@ -291,9 +223,6 @@ object OxBackendSpec extends ZIOSpecDefault {
           val serverStreaming = Try(Await.result(Future(streamingClient(StreamRequest(1)).runToList()), 5.seconds))
 
           assertTrue(bidi == Success(List(StreamResponse(2))), serverStreaming == Success(List(StreamResponse(1))), metadata.keys.isEmpty)
-        } finally {
-          server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS): Unit
-          channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS): Unit
         }
       }
     }

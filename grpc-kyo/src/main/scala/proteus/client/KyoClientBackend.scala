@@ -41,7 +41,6 @@ class KyoClientBackend(channel: GrpcChannel, prefetchN: Int)
   private class StreamingListener[Response](
     responseChannel: Channel.Unsafe[Result[StatusException, Response]]
   ) extends ClientCall.Listener[Response] {
-    override def onHeaders(headers: Metadata): Unit                = ()
     override def onMessage(message: Response): Unit                = { val _ = responseChannel.offer(Result.succeed(message)) }
     override def onClose(status: Status, trailers: Metadata): Unit = {
       if (!status.isOk) { val _ = responseChannel.offer(Result.fail(new StatusException(status, trailers))) }
@@ -49,21 +48,10 @@ class KyoClientBackend(channel: GrpcChannel, prefetchN: Int)
     }
   }
 
-  final private class ClientReadySignal(call: ClientCall[?, ?]) {
-    private val readyEvents = Channel.Unsafe.init[Unit](1)
-
-    val await: Unit < Async =
-      Loop.whileTrue(Sync.defer(!call.isReady)) {
-        Abort.run[Closed](readyEvents.safe.take).unit
-      }
-
-    def signal(): Unit = { val _ = readyEvents.offer(()) }
-  }
-
   private def sendRequests[Request](
     call: ClientCall[Request, ?],
     requestStream: Stream[Request, Async & Abort[StatusException]],
-    readySignal: ClientReadySignal
+    readySignal: KyoReadySignal
   )(using Tag[Request]): Unit < (Async & Abort[StatusException]) =
     requestStream
       .foreach(req => readySignal.await.andThen(Sync.defer(call.sendMessage(req))))
@@ -99,8 +87,7 @@ class KyoClientBackend(channel: GrpcChannel, prefetchN: Int)
         .handle(Abort.run[Throwable])
         .map {
           case Result.Success(_) => Sync.ensure(Sync.defer(call.cancel("Interrupted", null)))(promise.safe.get)
-          case Result.Failure(e) => Sync.defer(call.cancel("Failed to send unary request", e)).andThen(Abort.fail(ClientBackend.toStatusException(e)))
-          case Result.Panic(e)   => Sync.defer(call.cancel("Failed to send unary request", e)).andThen(Abort.fail(ClientBackend.toStatusException(e)))
+          case Result.Error(e)   => Sync.defer(call.cancel("Failed to send unary request", e)).andThen(Abort.fail(ClientBackend.toStatusException(e)))
         }
     }
 
@@ -113,7 +100,7 @@ class KyoClientBackend(channel: GrpcChannel, prefetchN: Int)
     Sync.defer {
       val call        = channel.newCall(descriptor, options(CallOptions.DEFAULT))
       val promise     = Promise.Unsafe.init[(Response, Metadata, Metadata), Abort[StatusException]]()
-      val readySignal = new ClientReadySignal(call)
+      val readySignal = new KyoReadySignal(call.isReady)
       val listener    = new UnaryListener[Response](promise) {
         override def onReady(): Unit = readySignal.signal()
       }
@@ -171,7 +158,7 @@ class KyoClientBackend(channel: GrpcChannel, prefetchN: Int)
         Sync.defer {
           val call            = channel.newCall(descriptor, options(CallOptions.DEFAULT))
           val responseChannel = newResponseChannel[Response]()
-          val readySignal     = new ClientReadySignal(call)
+          val readySignal     = new KyoReadySignal(call.isReady)
           val listener        = new StreamingListener[Response](responseChannel) {
             override def onReady(): Unit = readySignal.signal()
           }
@@ -181,8 +168,7 @@ class KyoClientBackend(channel: GrpcChannel, prefetchN: Int)
           val sender =
             sendRequests(call, requestStream, readySignal).handle(Abort.run[StatusException]).map {
               case Result.Success(_) => ()
-              case Result.Failure(e) => Sync.defer(call.cancel("Error sending requests", e))
-              case Result.Panic(e)   => Sync.defer(call.cancel("Error sending requests", e))
+              case Result.Error(e)   => Sync.defer(call.cancel("Error sending requests", e))
             }
           Scope.acquireRelease(Fiber.initUnscoped(sender))(_.interrupt.unit).map(_ => responseStream(call, responseChannel.safe))
         }

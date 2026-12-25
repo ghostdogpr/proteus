@@ -41,9 +41,7 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Req(parent: Parent) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver     = ProtobufDeriver.modifier[Inner](Modifiers.nestedIn[Parent])
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
+      given ProtobufDeriver = ProtobufDeriver.modifier[Inner](Modifiers.nestedIn[Parent])
 
       val fd     = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).fileDescriptor
       val parent = fd.findMessageTypeByName("Parent")
@@ -57,10 +55,8 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Req(top: Top) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver     =
+      given ProtobufDeriver =
         ProtobufDeriver.modifier[Leaf](Modifiers.nestedIn[Mid]).modifier[Mid](Modifiers.nestedIn[Top])
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
 
       val fd  = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).fileDescriptor
       val mid = fd.findMessageTypeByName("Top").findNestedTypeByName("Mid")
@@ -75,15 +71,13 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Req(o: Outer) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver     =
+      given ProtobufDeriver =
         ProtobufDeriver
           .modifier[TradeA](Modifiers.rename("Trade"))
           .modifier[TradeA](Modifiers.nestedIn[Outer])
           .modifier[TradeB](Modifiers.rename("Trade"))
           .modifier[TradeB](Modifiers.nestedIn[Inner])
           .modifier[Inner](Modifiers.nestedIn[Outer])
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
 
       val fd    = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).fileDescriptor
       val outer = fd.findMessageTypeByName("Outer")
@@ -100,14 +94,12 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Req(a: A, b: B, trA: TradeA, trB: TradeB) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver     =
+      given ProtobufDeriver =
         ProtobufDeriver
           .modifier[TradeA](Modifiers.rename("Trade"))
           .modifier[TradeA](Modifiers.nestedIn[A])
           .modifier[TradeB](Modifiers.rename("Trade"))
           .modifier[TradeB](Modifiers.nestedIn[B])
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
 
       val req = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).fileDescriptor.findMessageTypeByName("Req")
       assertTrue(req.findFieldByName("tr_a").getMessageType.getFullName == "test.pkg.A.Trade") &&
@@ -115,14 +107,11 @@ object FileDescriptorSpec extends ZIOSpecDefault {
     },
     test("Dependency.fileDescriptor nests transitively-pulled children under their parent") {
       case class Inner(v: String) derives Schema
-      case class Parent(inner: Inner) derives Schema
+      case class Parent(inner: Inner) derives Schema, ProtobufCodec
       case class Req(p: Parent) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver       = ProtobufDeriver.modifier[Inner](Modifiers.nestedIn[Parent])
-      given ProtobufCodec[Parent] = Schema[Parent].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Req]    = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp]   = Schema[Resp].derive(summon[ProtobufDeriver])
+      given ProtobufDeriver = ProtobufDeriver.modifier[Inner](Modifiers.nestedIn[Parent])
 
       val dep = Dependency("entities", "test.pkg").add[Parent]
       val fd  = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).dependsOn(dep).fileDescriptor
@@ -132,16 +121,12 @@ object FileDescriptorSpec extends ZIOSpecDefault {
         assertTrue(depFd(fd, "entities").findMessageTypeByName("Inner") == null)
     },
     test("map<K, V> where V lives nested inside a dep's parent") {
-      case class Leaf(id: Int) derives Schema
-      case class Parent(x: Int) derives Schema
+      case class Leaf(id: Int) derives Schema, ProtobufCodec
+      case class Parent(x: Int) derives Schema, ProtobufCodec
       case class Req(m: Map[Int, Leaf]) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver       = ProtobufDeriver.modifier[Leaf](Modifiers.nestedIn[Parent])
-      given ProtobufCodec[Parent] = Schema[Parent].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Leaf]   = Schema[Leaf].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Req]    = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp]   = Schema[Resp].derive(summon[ProtobufDeriver])
+      given ProtobufDeriver = ProtobufDeriver.modifier[Leaf](Modifiers.nestedIn[Parent])
 
       val dep = Dependency("entities", "test.pkg").add[Parent].add[Leaf]
       val fd  = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).dependsOn(dep).fileDescriptor
@@ -159,12 +144,10 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Req(p: Payment) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver     =
+      given ProtobufDeriver =
         ProtobufDeriver
           .modifier[Payment.Coin](Modifiers.nestedIn[Payment])
           .modifier[Payment.Cash](Modifiers.nestedIn[Payment])
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
 
       val payment = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).fileDescriptor.findMessageTypeByName("Payment")
       assertTrue(payment.findNestedTypeByName("Coin") != null) &&
@@ -180,10 +163,6 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Wrap(p: Payment) derives Schema, ProtobufCodec
       case class Req() derives Schema, ProtobufCodec
       case class Resp(w: Wrap) derives Schema, ProtobufCodec
-
-      given ProtobufDeriver     = ProtobufDeriver
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
 
       val svc = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do"))
       val dep = Dependency.fromServices("entities", "test.pkg", "entities", svc)
@@ -204,10 +183,6 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Req() derives Schema, ProtobufCodec
       case class Resp(b: Bag) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver     = ProtobufDeriver
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
-
       val svc = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do"))
       val dep = Dependency.fromServices("entities", "test.pkg", "entities", svc)
       svc.dependsOn(dep).fileDescriptor
@@ -220,8 +195,7 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
       // Rename `DepItem` to `Item` in the dep so short names collide but typeIds stay distinct.
-      given ProtobufDeriver        = ProtobufDeriver.modifier[DepItem](Modifiers.rename("Item"))
-      given ProtobufCodec[DepItem] = Schema[DepItem].derive(summon[ProtobufDeriver])
+      given ProtobufDeriver = ProtobufDeriver.modifier[DepItem](Modifiers.rename("Item"))
 
       val dep = Dependency("entities", "test.pkg").add[DepItem]
       val fd  = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).dependsOn(dep).fileDescriptor
@@ -243,12 +217,10 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       case class Req(w: Wrap) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver     =
+      given ProtobufDeriver =
         ProtobufDeriver
           .modifier[Payment.Coin](Modifiers.nestedIn[Payment])
           .modifier[Payment.SharedName](Modifiers.nestedIn[Payment])
-      given ProtobufCodec[Req]  = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp] = Schema[Resp].derive(summon[ProtobufDeriver])
 
       val subDep = Dependency("common", "test.common", "common").add[SharedName]
       val dep    = Dependency("game", "test.game", "game").add[Wrap].dependsOn(subDep)
@@ -272,16 +244,12 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       assertTrue(parent.findFieldByName("leaf").getMessageType.getFullName == "test.common.Leaf")
     },
     test("relocateNestedIn is idempotent: a child added both directly and via its parent isn't duplicated") {
-      case class Inner(v: String) derives Schema
-      case class Parent(inner: Inner) derives Schema
+      case class Inner(v: String) derives Schema, ProtobufCodec
+      case class Parent(inner: Inner) derives Schema, ProtobufCodec
       case class Req(p: Parent, i: Inner) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
 
-      given ProtobufDeriver       = ProtobufDeriver.modifier[Inner](Modifiers.nestedIn[Parent])
-      given ProtobufCodec[Parent] = Schema[Parent].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Inner]  = Schema[Inner].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Req]    = Schema[Req].derive(summon[ProtobufDeriver])
-      given ProtobufCodec[Resp]   = Schema[Resp].derive(summon[ProtobufDeriver])
+      given ProtobufDeriver = ProtobufDeriver.modifier[Inner](Modifiers.nestedIn[Parent])
 
       val dep = Dependency("entities", "test.pkg").add[Parent].add[Inner]
       val fd  = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).dependsOn(dep).fileDescriptor

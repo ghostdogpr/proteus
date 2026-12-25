@@ -33,30 +33,10 @@ class ZioServerBackend[R, E, Context](
 
   private val prefetch: Int = math.max(prefetchN, 1)
 
-  final private class ReadySignal(call: ServerCall[?, ?]) {
-    private def mkPromise(): Promise[Nothing, Unit] =
-      Unsafe.unsafely(Promise.unsafe.make[Nothing, Unit](FiberId.None))
-
-    private val ref = new AtomicReference[Promise[Nothing, Unit]](mkPromise())
-
-    val await: UIO[Unit] = ZIO.suspendSucceed {
-      // Capture promise BEFORE the isReady check so a concurrent signal()
-      // (swap + complete) is never lost.
-      val current = ref.get()
-      if (call.isReady) ZIO.unit
-      else current.await
-    }
-
-    def signal(): Unit = {
-      val old = ref.getAndSet(mkPromise())
-      Unsafe.unsafely(runtime.unsafe.run(old.succeed(())).getOrThrowFiberFailure(): Unit)
-    }
-  }
-
   private def sendStream[Resp](
     call: ServerCall[?, Resp],
     stream: ZStream[Any, StatusException, Resp],
-    readySignal: ReadySignal
+    readySignal: ZioReadySignal
   ): IO[StatusException, Unit] = ZIO.suspendSucceed {
     var headersSent = false
     stream.runForeach { resp =>
@@ -98,9 +78,6 @@ class ZioServerBackend[R, E, Context](
   private def forkScoped(scope: CallScope, effect: IO[StatusException, Unit]): Unit =
     scope.attach(Unsafe.unsafely(runtime.unsafe.fork(effect)))
 
-  private def sendUnaryResponse[Response](call: ServerCall[?, Response], response: Response): UIO[Unit] =
-    ZIO.succeed(ServerBackend.sendUnaryResponse(call, response))
-
   def handler[Request, Response](
     rpc: ServerRpc[ZIO[R, E, *], ZStream[R, E, *], Tag, Context, Request, Response]
   ): ServerCallHandler[Request, Response] =
@@ -127,7 +104,7 @@ class ZioServerBackend[R, E, Context](
             val effect: IO[StatusException, Unit] =
               interceptor
                 .unary(c => logic(req, c))(using rpc.requestCodec, rpc.responseCodec)(req)(ctx)
-                .flatMap(sendUnaryResponse(call, _))
+                .flatMap(resp => ZIO.succeed(ServerBackend.sendUnaryResponse(call, resp)))
             forkScoped(scope, effect.onExit(closeOnExit(call, responseMetadata)))
           }
 
@@ -145,7 +122,7 @@ class ZioServerBackend[R, E, Context](
         val scope            = new CallScope
         val responseMetadata = new Metadata()
         val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
-        val readySignal      = new ReadySignal(call)
+        val readySignal      = new ZioReadySignal(call.isReady, runtime)
         call.request(2)
 
         new UnaryInputListener[Request, Response](call) {
@@ -202,7 +179,7 @@ class ZioServerBackend[R, E, Context](
         val requestStream  = streamingRequestStream(call, queue)
         val responseEffect =
           interceptor.clientStreaming[Request, Response](req => c => logic(req, c))(using rpc.requestCodec, rpc.responseCodec)(requestStream)(ctx)
-        val effect         = responseEffect.flatMap(sendUnaryResponse(call, _))
+        val effect         = responseEffect.flatMap(resp => ZIO.succeed(ServerBackend.sendUnaryResponse(call, resp)))
         forkScoped(scope, effect.onExit(closeOnExit(call, responseMetadata)))
 
         streamingInputListener(queue, scope, () => ())
@@ -219,7 +196,7 @@ class ZioServerBackend[R, E, Context](
         val scope            = new CallScope
         val responseMetadata = new Metadata()
         val ctx              = GrpcContext.fromCall(call, headers, responseMetadata)
-        val readySignal      = new ReadySignal(call)
+        val readySignal      = new ZioReadySignal(call.isReady, runtime)
         call.request(prefetch)
 
         val requestStream  = streamingRequestStream(call, queue)

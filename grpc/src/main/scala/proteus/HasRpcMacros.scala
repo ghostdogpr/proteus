@@ -21,48 +21,36 @@ object HasRpcMacros {
     }
   }
 
-  def checkAllRpcs[S: Type, R: Type](using Quotes): Expr[HasAllRpcs[S, R]] = {
+  private def checkMissing[S: Type, R: Type](message: String => String)(using Quotes): Unit = {
     import quotes.reflect.*
-    if (TypeRepr.of[S] <:< TypeRepr.of[R])
-      '{ null.asInstanceOf[HasAllRpcs[S, R]] }
-    else {
+    if (!(TypeRepr.of[S] <:< TypeRepr.of[R])) {
       val sComponents = decomposeIntersection(TypeRepr.of[S])
-      val rComponents = decomposeIntersection(TypeRepr.of[R])
-      val missing     = rComponents.filterNot(r => sComponents.exists(s => s =:= r))
-      val names       = missing.map(rpcName).mkString(", ")
-      report.errorAndAbort(
-        s"The service definition is missing the following RPCs that were registered on the server: $names. " +
-          "Make sure all RPCs added via .rpc(...) are also defined in the Service."
-      )
+      val missing     = decomposeIntersection(TypeRepr.of[R]).filterNot(r => sComponents.exists(s => s =:= r))
+      report.errorAndAbort(message(missing.map(rpcName).mkString(", ")))
     }
+  }
+
+  def checkAllRpcs[S: Type, R: Type](using Quotes): Expr[HasAllRpcs[S, R]] = {
+    checkMissing[S, R](names =>
+      s"The service definition is missing the following RPCs that were registered on the server: $names. " +
+        "Make sure all RPCs added via .rpc(...) are also defined in the Service."
+    )
+    '{ null.asInstanceOf[HasAllRpcs[S, R]] }
   }
 
   def checkAllServerRpcs[S: Type, R: Type](using Quotes): Expr[HasAllServerRpcs[S, R]] = {
-    import quotes.reflect.*
-    if (TypeRepr.of[S] <:< TypeRepr.of[R])
-      '{ null.asInstanceOf[HasAllServerRpcs[S, R]] }
-    else {
-      val sComponents = decomposeIntersection(TypeRepr.of[S])
-      val rComponents = decomposeIntersection(TypeRepr.of[R])
-      val missing     = rComponents.filterNot(r => sComponents.exists(s => s =:= r))
-      val names       = missing.map(rpcName).mkString(", ")
-      report.errorAndAbort(
-        s"The server is missing implementations for the following RPCs: $names. " +
-          "Make sure all RPCs in the Service definition are registered on the server via .rpc(...)."
-      )
-    }
+    checkMissing[S, R](names =>
+      s"The server is missing implementations for the following RPCs: $names. " +
+        "Make sure all RPCs in the Service definition are registered on the server via .rpc(...)."
+    )
+    '{ null.asInstanceOf[HasAllServerRpcs[S, R]] }
   }
 
   def checkRpc[S: Type, R: Type](using Quotes): Expr[HasRpc[S, R]] = {
-    import quotes.reflect.*
-    if (TypeRepr.of[S] <:< TypeRepr.of[R])
-      '{ null.asInstanceOf[HasRpc[S, R]] }
-    else {
-      val name = rpcName(TypeRepr.of[R])
-      report.errorAndAbort(
-        s"The RPC '$name' is not registered in the service. " +
-          "Make sure the RPC is included in the Service definition."
-      )
-    }
+    checkMissing[S, R](name =>
+      s"The RPC '$name' is not registered in the service. " +
+        "Make sure the RPC is included in the Service definition."
+    )
+    '{ null.asInstanceOf[HasRpc[S, R]] }
   }
 }

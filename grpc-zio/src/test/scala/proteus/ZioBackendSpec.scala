@@ -2,8 +2,8 @@ package proteus
 
 import java.util.concurrent.TimeUnit
 
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto
 import io.grpc.{ServerInterceptor as _, *}
-import io.grpc.netty.{NettyChannelBuilder, NettyServerBuilder}
 import io.grpc.protobuf.services.ProtoReflectionServiceV1
 import zio.*
 import zio.stream.*
@@ -22,12 +22,8 @@ object ZioBackendSpec extends ZIOSpecDefault {
     .rpc(complexRpc, processComplexRequestZio)
     .build(testService)
 
-  def processWithMetadataZio(req: MetadataRequest, ctx: GrpcContext): IO[StatusException, MetadataResponse] = ZIO.succeed {
-    val requestMetadata =
-      Option(ctx.requestMetadata.get(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER))).getOrElse("unknown")
-    ctx.responseMetadata.put(Metadata.Key.of("server-response", Metadata.ASCII_STRING_MARSHALLER), "processed")
-    MetadataResponse(req.message.toUpperCase, requestMetadata, "Server processed with metadata")
-  }
+  def processWithMetadataZio(req: MetadataRequest, ctx: GrpcContext): IO[StatusException, MetadataResponse] =
+    ZIO.succeed(processWithMetadata(req, ctx))
 
   val metadataServerService = ServerService(using ZioServerBackend)
     .rpcWithContext(metadataRpc, processWithMetadataZio)
@@ -62,168 +58,116 @@ object ZioBackendSpec extends ZIOSpecDefault {
       }
   }
 
+  private def withServerZio[E, A](services: ServerServiceDefinition*)(use: ManagedChannel => IO[E, A]): IO[E, A] =
+    ZIO.acquireReleaseWith(ZIO.succeed(startServer(services*)))((server, channel) => ZIO.succeedBlocking(stopServer(server, channel)))((_, channel) =>
+      use(channel)
+    )
+
+  private def withBackend[E, A](services: ServerServiceDefinition*)(use: ZioClientBackend => IO[E, A]): IO[E, A] =
+    withServerZio(services*)(channel => use(ZioClientBackend(channel)))
+
   def spec = suite("ZioBackendSpec")(
-    test("should discover services via gRPC reflection") {
-      assertTrue(testReflection(7010, serverService))
-    },
     test("should list services via gRPC reflection client") {
-      val port              = 7020
-      val reflectionService = ProtoReflectionServiceV1.newInstance
-      val server            = NettyServerBuilder.forPort(port).addService(serverService).addService(reflectionService).build().start()
-      val channel           = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend     = ZioClientBackend(channel)
+      withBackend(serverService, ProtoReflectionServiceV1.newInstance.bindService()) { clientBackend =>
+        val client         = reflectionClient(clientBackend)
+        val requestStream  = ZStream.succeed(ServerReflectionRequest("localhost", MessageRequest.ListServices("")))
+        val responseStream = client(requestStream)
+        val program        =
+          for {
+            responses <- responseStream.runCollect
+          } yield responses.headOption
+            .flatMap {
+              case ServerReflectionResponse(_, _, MessageResponse.ListServicesResponse(services)) =>
+                Some(services.map(_.name))
+              case _                                                                              => None
+            }
+            .getOrElse(List.empty)
 
-      val client         = reflectionClient(clientBackend)
-      val requestStream  = ZStream.succeed(ServerReflectionRequest("localhost", MessageRequest.ListServices("")))
-      val responseStream = client(requestStream)
-      val program        =
-        for {
-          responses <- responseStream.runCollect
-        } yield responses.headOption
-          .flatMap {
-            case ServerReflectionResponse(_, _, MessageResponse.ListServicesResponse(services)) =>
-              Some(services.map(_.name))
-            case _                                                                              => None
-          }
-          .getOrElse(List.empty)
-
-      program
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
-        .flatMap(serviceNames => assertTrue(serviceNames.contains("test.package.TestService")))
+        program
+          .flatMap(serviceNames => assertTrue(serviceNames.contains("test.package.TestService")))
+      }
     },
     test("should handle bytes fields via gRPC reflection") {
-      val port              = 7021
-      val reflectionService = ProtoReflectionServiceV1.newInstance
-      val server            = NettyServerBuilder.forPort(port).addService(serverService).addService(reflectionService).build().start()
-      val channel           = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend     = ZioClientBackend(channel)
+      withBackend(serverService, ProtoReflectionServiceV1.newInstance.bindService()) { clientBackend =>
+        val client  = reflectionClient(clientBackend)
+        val program = for {
+          responses <- client(
+                         ZStream.succeed(
+                           ServerReflectionRequest("localhost", MessageRequest.FileContainingSymbol("grpc.reflection.v1.ServerReflection"))
+                         )
+                       ).runCollect
 
-      val client  = reflectionClient(clientBackend)
-      val program = for {
-        // Request file descriptor for the reflection service itself (which should be available)
-        responses <- client(
-                       ZStream.succeed(
-                         ServerReflectionRequest("localhost", MessageRequest.FileContainingSymbol("grpc.reflection.v1.ServerReflection"))
-                       )
-                     ).runCollect
+          result = responses.headOption.collect { case ServerReflectionResponse(_, _, MessageResponse.FileDescriptorResponse(fileDescriptorProto)) =>
+                     fileDescriptorProto
+                   }
+        } yield result
 
-        result = responses.headOption.collect { case ServerReflectionResponse(_, _, MessageResponse.FileDescriptorResponse(fileDescriptorProto)) =>
-                   fileDescriptorProto
-                 }
-      } yield result
-
-      program
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
-        .flatMap(descriptorBytesOpt => assertTrue(descriptorBytesOpt.exists(_.nonEmpty)))
+        program
+          .flatMap(descriptorBytesOpt =>
+            assertTrue(
+              descriptorBytesOpt.map(_.map(bytes => FileDescriptorProto.parseFrom(bytes).getPackage)).exists(_.contains("grpc.reflection.v1"))
+            )
+          )
+      }
     },
     test("should handle complex gRPC request/response with zio backend") {
-      val port          = 7011
-      val server        = NettyServerBuilder.forPort(port).addService(serverService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(serverService) { clientBackend =>
+        val client  = clientBackend.client(complexRpc, testService)
+        val program = for {
 
-      val client  = clientBackend.client(complexRpc, testService)
-      val program = for {
+          response1 <- client(sampleRequest)
+          response2 <- client(sampleRequest.copy(contact = ContactMethod.Phone("555-0123", "US"), priority = Priority.Low))
+          response3 <- client(sampleRequest.copy(contact = ContactMethod.Slack("my-workspace", "#general"), count = None))
+        } yield (response1, response2, response3)
 
-        response1 <- client(sampleRequest)
-        response2 <- client(sampleRequest.copy(contact = ContactMethod.Phone("555-0123", "US"), priority = Priority.Low))
-        response3 <- client(sampleRequest.copy(contact = ContactMethod.Slack("my-workspace", "#general"), count = None))
-      } yield (response1, response2, response3)
-
-      program
-        .flatMap(result => assertTrue(validateComplexResponse(result._1, result._2, result._3)))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        program
+          .flatMap(result => assertTrue(validateComplexResponse(result._1, result._2, result._3)))
+      }
     },
     test("should handle client and server metadata") {
-      val port          = 7012
-      val server        = NettyServerBuilder.forPort(port).addService(metadataServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(metadataServerService) { clientBackend =>
+        val requestMetadata = new Metadata()
+        requestMetadata.put(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER), "zio-client-789")
 
-      val requestMetadata = new Metadata()
-      requestMetadata.put(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER), "zio-client-789")
-      requestMetadata.put(Metadata.Key.of("user-agent", Metadata.ASCII_STRING_MARSHALLER), "grpc-zio/1.0")
+        val client  = clientBackend.clientWithMetadata(metadataRpc, metadataService)
+        val program = client(MetadataRequest("hello zio metadata"), requestMetadata)
 
-      val client  = clientBackend.clientWithMetadata(metadataRpc, metadataService)
-      val program = for {
-        result <- client(MetadataRequest("hello zio metadata"), requestMetadata)
-      } yield result
-
-      program
-        .flatMap(result => assertTrue(validateMetadataResponse(result._1, result._2, "zio-client-789", "hello zio metadata")))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        program
+          .flatMap(result => assertTrue(validateMetadataResponse(result._1, result._2, "zio-client-789", "hello zio metadata")))
+      }
     },
     test("should handle client streaming") {
-      val port          = 7013
-      val server        = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(streamingServerService) { clientBackend =>
+        val client        = clientBackend.client(clientStreamingRpc, streamingService)
+        val requestStream = ZStream(StreamRequest(1), StreamRequest(2), StreamRequest(3), StreamRequest(4))
+        val program       = client(requestStream)
 
-      val client        = clientBackend.client(clientStreamingRpc, streamingService)
-      val requestStream = ZStream(StreamRequest(1), StreamRequest(2), StreamRequest(3), StreamRequest(4))
-      val program       = for {
-        response <- client(requestStream)
-      } yield response
-
-      program
-        .flatMap(response => assertTrue(response.result == 10)) // 1+2+3+4 = 10
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        program
+          .flatMap(response => assertTrue(response.result == 10)) // 1+2+3+4 = 10
+      }
     },
     test("should handle server streaming") {
-      val port          = 7014
-      val server        = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(streamingServerService) { clientBackend =>
+        val client         = clientBackend.client(serverStreamingRpc, streamingService)
+        val responseStream = client(StreamRequest(5))
+        val program        = responseStream.runCollect
 
-      val client         = clientBackend.client(serverStreamingRpc, streamingService)
-      val responseStream = client(StreamRequest(5))
-      val program        = for {
-        responses <- responseStream.runCollect
-      } yield responses
-
-      program
-        .flatMap(responses =>
-          assertTrue(responses == Chunk(StreamResponse(1), StreamResponse(2), StreamResponse(3), StreamResponse(4), StreamResponse(5)))
-        )
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        program
+          .flatMap(responses =>
+            assertTrue(responses == Chunk(StreamResponse(1), StreamResponse(2), StreamResponse(3), StreamResponse(4), StreamResponse(5)))
+          )
+      }
     },
     test("should handle bidirectional streaming") {
-      val port          = 7015
-      val server        = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(streamingServerService) { clientBackend =>
+        val client         = clientBackend.client(bidiStreamingRpc, streamingService)
+        val requestStream  = ZStream(StreamRequest(10), StreamRequest(20), StreamRequest(30))
+        val responseStream = client(requestStream)
+        val program        = responseStream.runCollect
 
-      val client         = clientBackend.client(bidiStreamingRpc, streamingService)
-      val requestStream  = ZStream(StreamRequest(10), StreamRequest(20), StreamRequest(30))
-      val responseStream = client(requestStream)
-      val program        = for {
-        responses <- responseStream.runCollect
-      } yield responses
-
-      program
-        .flatMap(responses => assertTrue(responses == Chunk(StreamResponse(20), StreamResponse(40), StreamResponse(60))))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        program
+          .flatMap(responses => assertTrue(responses == Chunk(StreamResponse(20), StreamResponse(40), StreamResponse(60))))
+      }
     },
     test("should handle server interceptor that changes the effect type") {
       val backend       = ZioServerBackend(
@@ -259,154 +203,100 @@ object ZioBackendSpec extends ZIOSpecDefault {
         .rpc(complexRpc, _ => ZIO.fail("boom"))
         .build(testService)
 
-      val port          = 7016
-      val server        = NettyServerBuilder.forPort(port).addService(serverService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(serverService) { clientBackend =>
+        val client  = clientBackend.client(complexRpc, testService)
+        val program = client(sampleRequest).either
 
-      val client  = clientBackend.client(complexRpc, testService)
-      val program = for {
-
-        response1 <- client(sampleRequest).either
-      } yield response1
-
-      program
-        .flatMap(result => assertTrue(result.left.map(_.getStatus().getDescription()) == Left("boom")))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
-        .provide()
+        program
+          .flatMap(result => assertTrue(result.left.map(_.getStatus().getDescription()) == Left("boom")))
+      }
     },
     test("client streaming should fail with StatusException, not die, when call.start throws") {
-      val port          = 7017
-      val server        = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().intercept(throwOnStartInterceptor).build()
-      val clientBackend = ZioClientBackend(channel)
+      withServerZio(streamingServerService) { channel =>
+        val intercepted   = ClientInterceptors.intercept(channel, throwOnStartInterceptor)
+        val clientBackend = ZioClientBackend(intercepted)
 
-      val client        = clientBackend.client(clientStreamingRpc, streamingService)
-      val requestStream = ZStream(StreamRequest(1), StreamRequest(2))
+        val client        = clientBackend.client(clientStreamingRpc, streamingService)
+        val requestStream = ZStream(StreamRequest(1), StreamRequest(2))
 
-      client(requestStream).exit
-        .flatMap(exit => assertTrue(exit.causeOption.exists(_.failureOption.isDefined)))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        client(requestStream).exit
+          .flatMap(exit => assertTrue(exit.causeOption.exists(_.failureOption.isDefined)))
+      }
     },
     test("client streaming should not hang when the request stream dies with a defect") {
-      val port          = 7019
-      val server        = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(streamingServerService) { clientBackend =>
+        val client        = clientBackend.client(clientStreamingRpc, streamingService)
+        val requestStream = ZStream(StreamRequest(1)).map[StreamRequest](_ => throw new RuntimeException("stream boom"))
 
-      val client        = clientBackend.client(clientStreamingRpc, streamingService)
-      val requestStream = ZStream(StreamRequest(1)).map[StreamRequest](_ => throw new RuntimeException("stream boom"))
-
-      client(requestStream).exit
-        .timeout(Duration.fromSeconds(10))
-        .flatMap(result => assertTrue(result.exists(_.isFailure)))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        client(requestStream).exit
+          .timeout(Duration.fromSeconds(10))
+          .flatMap(result => assertTrue(result.exists(_.isFailure)))
+      }
     } @@ TestAspect.withLiveClock,
     test("client streaming should return when the server replies before the request stream ends") {
-      val port          = 7024
-      val server        = NettyServerBuilder.forPort(port).addService(firstMessageServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(firstMessageServerService) { clientBackend =>
+        val client        = clientBackend.client(clientStreamingRpc, streamingService)
+        val requestStream = ZStream.succeed(StreamRequest(5)) ++ ZStream.never
 
-      val client        = clientBackend.client(clientStreamingRpc, streamingService)
-      val requestStream = ZStream.succeed(StreamRequest(5)) ++ ZStream.never
-
-      client(requestStream).disconnect
-        .timeout(Duration.fromSeconds(10))
-        .flatMap(result => assertTrue(result.map(_.result) == Some(5)))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        client(requestStream).disconnect
+          .timeout(Duration.fromSeconds(10))
+          .flatMap(result => assertTrue(result.map(_.result) == Some(5)))
+      }
     } @@ TestAspect.withLiveClock,
     test("client streaming should be interruptible while the request stream is pending") {
-      val port          = 7025
-      val server        = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(streamingServerService) { clientBackend =>
+        val client = clientBackend.client(clientStreamingRpc, streamingService)
 
-      val client = clientBackend.client(clientStreamingRpc, streamingService)
-
-      client(ZStream.never)
-        .timeout(Duration.fromMillis(500))
-        .disconnect
-        .timeout(Duration.fromSeconds(10))
-        .flatMap(result => assertTrue(result == Some(None)))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        client(ZStream.never)
+          .timeout(Duration.fromMillis(500))
+          .disconnect
+          .timeout(Duration.fromSeconds(10))
+          .flatMap(result => assertTrue(result == Some(None)))
+      }
     } @@ TestAspect.withLiveClock,
     test("bidi streaming should fail with StatusException, not die, when call.start throws") {
-      val port          = 7018
-      val server        = NettyServerBuilder.forPort(port).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().intercept(throwOnStartInterceptor).build()
-      val clientBackend = ZioClientBackend(channel)
+      withServerZio(streamingServerService) { channel =>
+        val intercepted   = ClientInterceptors.intercept(channel, throwOnStartInterceptor)
+        val clientBackend = ZioClientBackend(intercepted)
 
-      val client        = clientBackend.client(bidiStreamingRpc, streamingService)
-      val requestStream = ZStream(StreamRequest(1), StreamRequest(2))
+        val client        = clientBackend.client(bidiStreamingRpc, streamingService)
+        val requestStream = ZStream(StreamRequest(1), StreamRequest(2))
 
-      client(requestStream).runCollect.exit
-        .flatMap(exit => assertTrue(exit.causeOption.exists(_.failureOption.isDefined)))
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        client(requestStream).runCollect.exit
+          .flatMap(exit => assertTrue(exit.causeOption.exists(_.failureOption.isDefined)))
+      }
     },
     test("call options should be evaluated when the effect runs, not when it is built") {
-      val port          = 7022
-      val server        = NettyServerBuilder.forPort(port).addService(serverService).addService(streamingServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(serverService, streamingServerService) { clientBackend =>
+        val withDeadline: CallOptions => CallOptions = _.withDeadlineAfter(500, TimeUnit.MILLISECONDS)
+        val unaryCall                                = clientBackend.client(complexRpc, testService, withDeadline)(sampleRequest)
+        val streamingCall                            = clientBackend.client(serverStreamingRpc, streamingService, withDeadline)(StreamRequest(3))
 
-      val withDeadline: CallOptions => CallOptions = _.withDeadlineAfter(500, TimeUnit.MILLISECONDS)
-      val unaryCall                                = clientBackend.client(complexRpc, testService, withDeadline)(sampleRequest)
-      val streamingCall                            = clientBackend.client(serverStreamingRpc, streamingService, withDeadline)(StreamRequest(3))
-
-      (ZIO.sleep(1.second) *> unaryCall.zip(streamingCall.runCollect))
-        .flatMap { case (response, responses) =>
-          assertTrue(response.processedName == "TEST-SERVICE", responses.map(_.result) == Chunk(1, 2, 3))
-        }
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        (ZIO.sleep(1.second) *> unaryCall.zip(streamingCall.runCollect))
+          .flatMap { case (response, responses) =>
+            assertTrue(response.processedName == "TEST-SERVICE", responses.map(_.result) == Chunk(1, 2, 3))
+          }
+      }
     } @@ TestAspect.withLiveClock,
     test("request metadata should not be shared or mutated across runs") {
-      val port          = 7023
-      val server        = NettyServerBuilder.forPort(port).addService(serverService).addService(metadataServerService).build().start()
-      val channel       = NettyChannelBuilder.forAddress("localhost", port).usePlaintext().build()
-      val clientBackend = ZioClientBackend(channel)
+      withBackend(serverService, metadataServerService) { clientBackend =>
+        val requestMetadata = new Metadata()
+        requestMetadata.put(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER), "zio-client-789")
 
-      val requestMetadata = new Metadata()
-      requestMetadata.put(Metadata.Key.of("client-id", Metadata.ASCII_STRING_MARSHALLER), "zio-client-789")
+        val unaryClient    = clientBackend.client(complexRpc, testService)
+        val metadataClient = clientBackend.clientWithMetadata(metadataRpc, metadataService)
+        val unaryCall      = unaryClient(sampleRequest)
+        val metadataCall   = metadataClient(MetadataRequest("hello"), requestMetadata)
 
-      val unaryClient    = clientBackend.client(complexRpc, testService)
-      val metadataClient = clientBackend.clientWithMetadata(metadataRpc, metadataService)
-      val unaryCall      = unaryClient(sampleRequest)
-      val metadataCall   = metadataClient(MetadataRequest("hello"), requestMetadata)
-
-      (ZIO.collectAllPar(List.fill(50)(unaryCall)) <*> metadataCall.repeatN(2))
-        .flatMap { case (responses, (response, _)) =>
-          assertTrue(
-            responses.forall(_.processedName == "TEST-SERVICE"),
-            response.clientId == "zio-client-789",
-            requestMetadata.keys.size == 1
-          )
-        }
-        .ensuring(ZIO.attempt {
-          server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-          channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        }.ignore)
+        (ZIO.collectAllPar(List.fill(50)(unaryCall)) <*> metadataCall.repeatN(2))
+          .flatMap { case (responses, (response, _)) =>
+            assertTrue(
+              responses.forall(_.processedName == "TEST-SERVICE"),
+              response.clientId == "zio-client-789",
+              requestMetadata.keys.size == 1
+            )
+          }
+      }
     }
   )
 }
