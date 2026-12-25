@@ -1,11 +1,20 @@
 package proteus.examples.routeguide.fs2
 
-import cats.effect.{IO, IOApp, Ref}
-import cats.effect.std.Dispatcher
+import java.util.concurrent.TimeUnit
 
+import cats.effect.{IO, IOApp, Ref, Resource}
+import cats.effect.std.Dispatcher
+import io.grpc.{ManagedChannel, ManagedChannelBuilder}
+
+import proteus.client.Fs2ClientBackend
 import proteus.examples.routeguide.*
 
 object RouteGuideExample extends IOApp.Simple {
+  val channelResource: Resource[IO, ManagedChannel] =
+    Resource.make(
+      IO.delay(ManagedChannelBuilder.forAddress("localhost", 8981).usePlaintext().build())
+    )(channel => IO.blocking(channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit))
+
   val run: IO[Unit] =
     Dispatcher.parallel[IO].use { implicit dispatcher =>
       for {
@@ -15,11 +24,10 @@ object RouteGuideExample extends IOApp.Simple {
         routeNotes <- Ref.of[IO, Map[Point, List[RouteNote]]](Map.empty)
 
         server = RouteGuideServer(8981, routeNotes)
-        client = RouteGuideClient("localhost", 8981)
 
-        _ <- server.serverResource.use { _ =>
+        _ <- server.serverResource.flatMap(_ => channelResource).use { channel =>
                IO.println("Running Route Guide demo...") >>
-                 client.runDemo
+                 RouteGuideClient(Fs2ClientBackend[IO](channel, dispatcher)).runDemo
              }
       } yield ()
     }

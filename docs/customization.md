@@ -126,7 +126,7 @@ val deriver =
 Here are the different types of modifiers you can apply:
 - `excluded`: Excludes a field or an enum member from the protobuf type.
 - `nested`: Nests a type inside its direct parent message instead of creating it at the root level.
-- `nestedIn[A]`: Nests a type inside a specific ancestor message `A` rather than its direct parent. References from outside `A` are automatically qualified (e.g. `A.Child`). Honors `rename` on `A`. Raises an error at service/dependency render time if `A` is not reachable.
+- `nestedIn[A]`: Nests a type inside a specific ancestor message `A` rather than its direct parent. References from outside `A` are automatically qualified (e.g. `A.Child`). Honors `rename` on `A`. If `A` is not reachable, the type stays at the root level.
 - `unnested`: Forces a type to be created at the root level and prevent it from being nested by the `OneOfFlag.Nested` flag (see below).
 - `oneOf`: Forces a type to be encoded as a `oneof` rather than an enum.
 - `oneOf(flags: OneOfFlag*)`: Controls how `oneof` types are encoded—see below for more details.
@@ -194,8 +194,6 @@ println(ProtobufCodec.derived[Order](using deriver).render())
 // }
 ```
 References from outside the target are rewritten to their fully-qualified form (`Order.Item` above). Renames applied to the target are honored: if `Order` is renamed to `Cart`, the qualified reference becomes `Cart.Item`.
-
-When used on a service or a dependency, the target must be reachable from one of the RPC codecs or from the dependency's types; otherwise rendering fails with a `ProteusException`.
 
 ## Derivation flags
 

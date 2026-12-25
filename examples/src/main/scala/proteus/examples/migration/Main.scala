@@ -29,6 +29,7 @@ def main = {
   val encoded2 = ProtobufCodec[Movie].encode(movie)
   val decoded2 = ProtobufCodec[Movie].decode(encoded)
   assert(decoded2 == movie)
+  assert(proto.migration.Movie.parseFrom(encoded2) == proto.migration.Movie.parseFrom(encoded))
 
   // decode with Proteus an object with no release status
   val encoded3 = movie

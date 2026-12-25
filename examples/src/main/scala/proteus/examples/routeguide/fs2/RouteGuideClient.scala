@@ -1,38 +1,20 @@
 package proteus.examples.routeguide.fs2
 
-import java.util.concurrent.TimeUnit
-
-import cats.effect.{IO, Resource}
-import cats.effect.std.Dispatcher
+import cats.effect.IO
 import fs2.Stream
-import io.grpc.{ManagedChannel, ManagedChannelBuilder}
 
 import proteus.client.Fs2ClientBackend
 import proteus.examples.routeguide.*
 
-class RouteGuideClient(host: String, port: Int)(using dispatcher: Dispatcher[IO]) {
-  val channelResource: Resource[IO, ManagedChannel] =
-    Resource.make(
-      IO.delay(ManagedChannelBuilder.forAddress(host, port).usePlaintext().build())
-    )(channel => IO.blocking(channel.shutdown().awaitTermination(5, TimeUnit.SECONDS): Unit))
-
+class RouteGuideClient(backend: Fs2ClientBackend[IO]) {
   def getFeature(point: Point): IO[Feature] =
-    channelResource.use { channel =>
-      val backend = Fs2ClientBackend[IO](channel, dispatcher)
-      backend.client(getFeatureRpc, routeGuideService)(point)
-    }
+    backend.client(getFeatureRpc, routeGuideService)(point)
 
   def listFeatures(rectangle: Rectangle): IO[List[Feature]] =
-    channelResource.use { channel =>
-      val backend = Fs2ClientBackend[IO](channel, dispatcher)
-      backend.client(listFeaturesRpc, routeGuideService)(rectangle).compile.toList
-    }
+    backend.client(listFeaturesRpc, routeGuideService)(rectangle).compile.toList
 
   def recordRoute(points: List[Point]): IO[RouteSummary] =
-    channelResource.use { channel =>
-      val backend = Fs2ClientBackend[IO](channel, dispatcher)
-      backend.client(recordRouteRpc, routeGuideService)(Stream.emits(points))
-    }
+    backend.client(recordRouteRpc, routeGuideService)(Stream.emits(points))
 
   def routeChat(): IO[List[RouteNote]] = {
     val notes = List(
@@ -42,10 +24,7 @@ class RouteGuideClient(host: String, port: Int)(using dispatcher: Dispatcher[IO]
       RouteNote(Point(0, 1), "Third message at (0,1)")
     )
 
-    channelResource.use { channel =>
-      val backend = Fs2ClientBackend[IO](channel, dispatcher)
-      backend.client(routeChatRpc, routeGuideService)(Stream.emits(notes)).compile.toList
-    }
+    backend.client(routeChatRpc, routeGuideService)(Stream.emits(notes)).compile.toList
   }
 
   val runDemo: IO[Unit] =

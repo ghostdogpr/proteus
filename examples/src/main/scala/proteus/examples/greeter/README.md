@@ -42,20 +42,4 @@ class GreeterClient(host: String, port: Int) {
 
 ## Generated Protobuf
 
-```protobuf
-syntax = "proto3";
-
-package examples;
-
-service Greeter {
-    rpc SayHello (HelloRequest) returns (HelloReply) {}
-}
-
-message HelloRequest {
-    string name = 1;
-}
-
-message HelloReply {
-    string message = 1;
-}
-```
+See [greeter.proto](../../../../proto/greeter.proto).

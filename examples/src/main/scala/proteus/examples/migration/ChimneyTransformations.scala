@@ -21,7 +21,7 @@ given Transformer[ReleaseStatus, proto.migration.ReleaseStatus] =
 
 given Transformer[java.time.Duration, Int] = _.toMillis.toInt
 
-given Transformer[java.time.OffsetDateTime, Long] = _.toInstant().toEpochMilli().toLong
+given Transformer[java.time.OffsetDateTime, Long] = _.toInstant().toEpochMilli()
 
 given PartialTransformer[proto.migration.Movie, Movie] =
   PartialTransformer.define[proto.migration.Movie, Movie].buildTransformer
