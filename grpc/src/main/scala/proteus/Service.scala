@@ -109,6 +109,7 @@ case class Service[Rpcs] private (
     * Converts the service to a dependency, so that another service can use its types, including its request and response types.
     * The dependency stands for the .proto file of the service, so its name and path must match the file the service is rendered to.
     * Call this method on the service that is rendered and served, after adding its own dependencies: later changes are not reflected.
+    * Calling `renderToFile` on the dependency writes that file, so that the name is only given once.
     *
     * @param dependencyName the name of the .proto file of the service, without the extension.
     * @param path the path to the .proto file of the service, used when generating import statements.
@@ -120,6 +121,7 @@ case class Service[Rpcs] private (
     * Converts the service to a dependency, so that another service can use its types, including its request and response types.
     * The dependency stands for the .proto file of the service, so its name must match the file the service is rendered to.
     * Call this method on the service that is rendered and served, after adding its own dependencies: later changes are not reflected.
+    * Calling `renderToFile` on the dependency writes that file, so that the name is only given once.
     *
     * @param dependencyName the name of the .proto file of the service, without the extension.
     */

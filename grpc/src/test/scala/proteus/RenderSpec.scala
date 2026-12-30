@@ -272,7 +272,21 @@ message BatchResponse {
 }
 """
 
-        assertTrue(batch.render(Nil) == expected)
+        assertTrue(batch.render(Nil) == expected, playFile.render(Nil) == play.render(Nil))
+      },
+      test("should not import the file of an unused service named like a message") {
+        case class PlayRequest(id: Int) derives ProtobufCodec
+        case class PlayResponse(ok: Boolean) derives ProtobufCodec
+        case class Play(id: Int) derives ProtobufCodec
+        case class ListRequest(plays: List[Play]) derives ProtobufCodec
+        case class ListResponse(ok: Boolean) derives ProtobufCodec
+
+        val other   = Service("other.package", "Play").rpc(Rpc.unary[PlayRequest, PlayResponse]("Start"))
+        val service = Service("test.package", "ListService")
+          .rpc(Rpc.unary[ListRequest, ListResponse]("List"))
+          .dependsOn(other.toDependency("play"))
+
+        assertTrue(!service.render(Nil).contains("import"))
       },
       test("should work with service dependency filtering") {
         val priorityDep = Dependency("priority").add[Priority]
