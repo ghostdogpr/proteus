@@ -19,7 +19,7 @@ final case class Dependency(
   dependencies: List[Dependency]
 ) {
   private lazy val typeReferences                       = types.flatMap(_.collectTypeReferences)
-  private[proteus] val allDependencies: Set[Dependency] = dependencies.toSet ++ dependencies.flatMap(_.allDependencies)
+  private[proteus] val allDependencies: Set[Dependency] = ListSet.from(dependencies) ++ dependencies.flatMap(_.allDependencies)
   private[proteus] lazy val filteredDependencies        = allDependencies.filter(_.hasAnyOf(typeReferences))
   private lazy val dependencyTypes                      = filteredDependencies.flatMap(_.types)
   private[proteus] lazy val filteredTypes               = types -- dependencyTypes

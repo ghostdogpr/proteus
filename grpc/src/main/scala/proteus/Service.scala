@@ -48,9 +48,9 @@ case class Service[Rpcs] private (
   private lazy val nestedInPaths: Map[String, String] = ProtobufCodec.nestedInPaths(toProtoIR)
 
   /**
-    * All the dependencies of the service (including transitive dependencies).
+    * All the dependencies of the service (including transitive dependencies), in the order in which imports are rendered.
     */
-  val allDependencies: Set[Dependency] = dependencies.toSet ++ dependencies.flatMap(_.allDependencies)
+  val allDependencies: Set[Dependency] = ListSet.from(dependencies) ++ dependencies.flatMap(_.allDependencies)
 
   private lazy val typeReferences = toProtoIR.flatMap(_.collectTypeReferences).toSet
 
