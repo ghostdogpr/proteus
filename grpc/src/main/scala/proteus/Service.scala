@@ -49,7 +49,7 @@ case class Service[Rpcs] private (
 
   /**
     * All the dependencies of the service: the direct ones in the order they were added, followed by the transitive ones.
-    * Imports are rendered in this order.
+    * The file descriptor lists them in this order.
     */
   val allDependencies: Set[Dependency] = ListSet.from(dependencies) ++ dependencies.flatMap(_.allDependencies)
 
@@ -110,7 +110,7 @@ case class Service[Rpcs] private (
       ProtoIR.CompilationUnit(
         packageName = packageName,
         options = options,
-        statements = usedDependencies.toList.map(_.toImportStatement) ++
+        statements = usedDependencies.toList.sortBy(_.filePath).map(_.toImportStatement) ++
           ProtobufCodec.qualifyReferences(filteredTypes, depPaths ++ nestedInPaths).map(ProtoIR.Statement.TopLevelStatement(_))
       )
     )

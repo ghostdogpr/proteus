@@ -72,11 +72,11 @@ package test.package;
 option java_package = "com.test";
 option csharp_namespace = "Test";
 
-import "priority.proto";
+import "address.proto";
 
 import "contact.proto";
 
-import "address.proto";
+import "priority.proto";
 
 service TestService {
     rpc ProcessComplex (ComplexRequest) returns (ComplexResponse) {}
@@ -244,7 +244,7 @@ service StreamingService {
 
         assertTrue(renderedProto == expected)
       },
-      test("should render imports in the order the dependencies were added") {
+      test("should sort imports by path") {
         case class A(v: Int) derives ProtobufCodec
         case class B(v: Int) derives ProtobufCodec
         case class C(v: Int) derives ProtobufCodec
@@ -265,7 +265,7 @@ service StreamingService {
 
         def imports(rendered: String) = rendered.linesIterator.filter(_.startsWith("import")).toList
 
-        val expected   = List("f", "b", "e", "a", "d", "c").map(name => s"""import "$name.proto";""")
+        val expected   = List("a", "b", "c", "d", "e", "f").map(name => s"""import "$name.proto";""")
         val service    = Service("AllService").rpc(Rpc.unary[AllRequest, AllResponse]("All"))
         val dependency = Dependency("all").add[AllRequest]
 
@@ -285,9 +285,9 @@ service StreamingService {
 option java_package = "com.test";
 option csharp_namespace = "Test";
 
-import "priority.proto";
-
 import "address.proto";
+
+import "priority.proto";
 
 service TestService {
     rpc Test (ComplexRequest) returns (ComplexResponse) {}
@@ -585,11 +585,11 @@ message RequestWithShared {
 option java_package = "com.test";
 option csharp_namespace = "Test";
 
-import "priority.proto";
-
 import "address.proto";
 
 import "contact.proto";
+
+import "priority.proto";
 
 message ComplexRequest {
     int64 id = 1;

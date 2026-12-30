@@ -19,7 +19,7 @@ final case class Dependency(
   dependencies: List[Dependency]
 ) {
   private lazy val typeReferences                       = types.flatMap(_.collectTypeReferences)
-  // A `ListSet`, because imports are rendered in this order.
+  // A `ListSet`, because file descriptors list their dependencies in this order.
   private[proteus] val allDependencies: Set[Dependency] = ListSet.from(dependencies) ++ dependencies.flatMap(_.allDependencies)
   private[proteus] lazy val filteredDependencies        = allDependencies.filter(_.hasAnyOf(typeReferences))
   private lazy val dependencyTypes                      = filteredDependencies.toList.flatMap(_.types)
@@ -86,7 +86,7 @@ final case class Dependency(
       ProtoIR.CompilationUnit(
         packageName = packageName,
         options = options,
-        statements = filteredDependencies.toList.map(_.toImportStatement) ++
+        statements = filteredDependencies.toList.sortBy(_.filePath).map(_.toImportStatement) ++
           ProtobufCodec.qualifyReferences(resolvedTypes, subDepPaths ++ ownPaths).map(ProtoIR.Statement.TopLevelStatement(_))
       )
     )

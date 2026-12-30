@@ -55,7 +55,7 @@ println(entitiesWithDependency.render(Nil))
 // 
 ```
 As you can see, `Address` is no longer there and is replaced by the import of the `common` dependency.
-Imports are rendered in the order the dependencies were added, followed by the dependencies of those dependencies.
+Imports are sorted by path.
 
 ::: warning
 Proteus will detect if the same type is defined in different ways and will throw an error showing precisely what the conflicts are if so.
