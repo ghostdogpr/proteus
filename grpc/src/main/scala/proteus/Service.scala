@@ -41,11 +41,12 @@ case class Service[Rpcs] private (
   private lazy val serviceDef: ProtoIR.TopLevelDef        =
     ProtoIR.TopLevelDef.ServiceDef(ProtoIR.Service(name, rpcs.map(_.toProtoIR), comment))
   private lazy val rawMessages: List[ProtoIR.TopLevelDef] = rpcs.flatMap(_.messagesToProtoIR)
+  private lazy val messages: List[ProtoIR.TopLevelDef]    = rawMessages.distinctBy(ProtobufCodec.dedupKey)
 
   /**
     * Converts the service to a ProtoIR representation.
     */
-  lazy val toProtoIR: List[ProtoIR.TopLevelDef] = rawProtoIR.distinctBy(ProtobufCodec.dedupKey)
+  lazy val toProtoIR: List[ProtoIR.TopLevelDef] = serviceDef :: messages
 
   private lazy val nestedInPaths: Map[String, String] = ProtobufCodec.nestedInPaths(toProtoIR)
 
@@ -60,8 +61,7 @@ case class Service[Rpcs] private (
   // a dependency can contain a service with the same name from another package.
   private lazy val ownTypes: List[ProtoIR.TopLevelDef] = {
     val reachableDeps = allDependencies.filter(_.hasAnyOf(typeReferences))
-    val sharedTypes   =
-      rawMessages.distinctBy(ProtobufCodec.dedupKey).filter(d => reachableDeps.exists(_.contains(d))).map(ProtobufCodec.dedupKey).toSet
+    val sharedTypes   = messages.filter(d => reachableDeps.exists(_.contains(d))).map(ProtobufCodec.dedupKey).toSet
     serviceDef :: rawMessages.filterNot(d => sharedTypes.contains(ProtobufCodec.dedupKey(d)))
   }
 
