@@ -244,6 +244,36 @@ service StreamingService {
 
         assertTrue(renderedProto == expected)
       },
+      test("should import the file of a service used as a dependency") {
+        case class PlayRequest(shared: SharedMessage) derives ProtobufCodec
+        case class PlayResponse(ok: Boolean) derives ProtobufCodec
+        case class BatchRequest(plays: List[PlayRequest]) derives ProtobufCodec
+        case class BatchResponse(ok: Boolean) derives ProtobufCodec
+
+        val play     = Service("test.package", "PlayService").rpc(Rpc.unary[PlayRequest, PlayResponse]("Play")).dependsOn(sharedDep)
+        val playFile = play.toDependency("play", "game")
+        val batch    = Service("test.package", "BatchService").rpc(Rpc.unary[BatchRequest, BatchResponse]("Batch")).dependsOn(playFile)
+        val expected = """syntax = "proto3";
+
+package test.package;
+
+import "game/play.proto";
+
+service BatchService {
+    rpc Batch (BatchRequest) returns (BatchResponse) {}
+}
+
+message BatchRequest {
+    repeated PlayRequest plays = 1;
+}
+
+message BatchResponse {
+    bool ok = 1;
+}
+"""
+
+        assertTrue(batch.render(Nil) == expected, playFile.render(Nil) == play.render(Nil))
+      },
       test("should work with service dependency filtering") {
         val priorityDep = Dependency("priority").add[Priority]
         val addressDep  = Dependency("address").add[Address]

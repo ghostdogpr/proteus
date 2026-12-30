@@ -266,6 +266,20 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       val fd  = Service("test.pkg", "Svc").rpc(Rpc.unary[Req, Resp]("Do")).dependsOn(dep).fileDescriptor
 
       assertTrue(fd.getDependencies.asScala.map(_.getName).toList == List("protos/shared/common_types.proto"))
+    },
+    test("a service used as a dependency has the same descriptor as the service itself") {
+      sealed trait Kind derives Schema
+      object Kind { case class Fast(speed: Int) extends Kind derives Schema }
+      case class Shared(v: String) derives Schema, ProtobufCodec
+      case class PlayReq(shared: Shared, kind: Kind) derives Schema, ProtobufCodec
+      case class PlayResp(ok: Boolean) derives Schema, ProtobufCodec
+
+      given ProtobufDeriver = ProtobufDeriver.modifier[Kind.Fast](Modifiers.nestedIn[Kind])
+
+      val entities = Dependency("entities", "test.pkg", "game").add[Shared]
+      val service  = Service("test.pkg", "PlayService").rpc(Rpc.unary[PlayReq, PlayResp]("Play")).dependsOn(entities)
+
+      assertTrue(service.toDependency("play", "game").fileDescriptor.map(_.toProto) == Some(service.fileDescriptor.toProto))
     }
   )
 }

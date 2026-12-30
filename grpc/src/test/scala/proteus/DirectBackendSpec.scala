@@ -86,6 +86,21 @@ object DirectBackendSpec extends ZIOSpecDefault {
         resolveServiceSymbol(services, "pkg.alpha.MyService"),
         resolveServiceSymbol(services, "pkg.beta.MyService")
       )
+    },
+    test("should resolve a service that uses the request of another service via reflection") {
+      case class BatchRequest(requests: List[SimpleRequest]) derives ProtobufCodec
+      val batchRpc = Rpc.unary[BatchRequest, SimpleResponse]("ProcessAll")
+      val batch    = Service("pkg.alpha", "BatchService").rpc(batchRpc).dependsOn(serviceAlpha.toDependency("my_service", "alpha"))
+      val batchDef = ServerService(using DirectServerBackend)
+        .rpc(batchRpc, req => SimpleResponse(req.requests.map(_.value).mkString))
+        .build(batch)
+
+      val services = List(batchDef, serviceAlphaDef)
+      assertTrue(
+        resolveServiceSymbol(services, "pkg.alpha.MyService"),
+        resolveServiceSymbol(services, "pkg.alpha.BatchService"),
+        resolveServiceSymbol(services, "pkg.alpha.SimpleRequest")
+      )
     }
   )
 }
