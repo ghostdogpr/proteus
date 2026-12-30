@@ -116,6 +116,37 @@ If you have multiple services, the `Dependency.fromServices` method will create 
 That way, you can share the same types between services.
 :::
 
+If a service uses the request or response types of another service, convert the other service to a dependency with `toDependency`.
+Declaring the same types again in a separate `Dependency` would define them in two files, which gRPC reflection rejects.
+Generate the `.proto` file of the other service from that dependency too, so that the import always matches the name of the file.
+Add the dependencies of the other service before calling `toDependency`, because later changes are not reflected.
+```scala
+case class HelloAllRequest(requests: List[HelloRequest]) derives ProtobufCodec
+
+val helloFile = helloService.toDependency("greeter")
+helloFile.renderToFile(Nil, "protos") // writes protos/greeter.proto
+
+val helloAllRpc = Rpc.unary[HelloAllRequest, HelloResponse]("HelloAll")
+val batchService = Service("examples", "BatchGreeter")
+  .rpc(helloAllRpc)
+  .dependsOn(helloFile)
+println(batchService.render(Nil))
+// syntax = "proto3";
+// 
+// package examples;
+// 
+// import "greeter.proto";
+// 
+// service BatchGreeter {
+//     rpc HelloAll (HelloAllRequest) returns (HelloResponse) {}
+// }
+// 
+// message HelloAllRequest {
+//     repeated HelloRequest requests = 1;
+// }
+// 
+```
+
 ## Build tool integration
 
 A typical workflow is to add a task in your build tool to generate the `.proto` files.

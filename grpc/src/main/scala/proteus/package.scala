@@ -148,10 +148,14 @@ extension (dependency: Dependency) {
   private[proteus] def fileDescriptor: Option[FileDescriptor] =
     if (dependency.types.nonEmpty) {
       ProtobufCodec.throwIfConflicts("dependency", dependency.dependencyName, dependency.findConflicts)
+      // gRPC reflection identifies files by name, so the file of a service must have the same name here as in `Service#fileDescriptor`.
+      val fileName                  = dependency.types.collectFirst { case ProtoIR.TopLevelDef.ServiceDef(service) =>
+        Service.descriptorFileName(dependency.packageName, service.name)
+      }
       val sharedFileBuilder         =
         FileDescriptorProto
           .newBuilder()
-          .setName(dependency.filePath)
+          .setName(fileName.getOrElse(dependency.filePath))
           .setPackage(dependency.packageName.getOrElse(""))
       val dependencyFileDescriptors = dependency.filteredDependencies.flatMap(_.fileDescriptor)
       dependencyFileDescriptors.foreach(fd => sharedFileBuilder.addDependency(fd.getName))
@@ -162,7 +166,7 @@ extension (dependency: Dependency) {
         case ProtoIR.TopLevelDef.MessageDef(msg)  =>
           sharedFileBuilder.addMessageType(msg.toDescriptor(pkgPrefix + msg.name, dependency.topLevelFqns))
         case ProtoIR.TopLevelDef.EnumDef(enumDef) => sharedFileBuilder.addEnumType(enumDef.toDescriptor)
-        case ProtoIR.TopLevelDef.ServiceDef(_)    =>
+        case ProtoIR.TopLevelDef.ServiceDef(s)    => sharedFileBuilder.addService(s.toDescriptor)
       }
       Some(FileDescriptor.buildFrom(sharedFileBuilder.build(), dependencyFileDescriptors.toArray))
     } else None

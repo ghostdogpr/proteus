@@ -244,6 +244,50 @@ service StreamingService {
 
         assertTrue(renderedProto == expected)
       },
+      test("should import the file of a service used as a dependency") {
+        case class PlayRequest(shared: SharedMessage) derives ProtobufCodec
+        case class PlayResponse(ok: Boolean) derives ProtobufCodec
+        case class BatchRequest(plays: List[PlayRequest]) derives ProtobufCodec
+        case class BatchResponse(ok: Boolean) derives ProtobufCodec
+
+        val play     = Service("test.package", "PlayService").rpc(Rpc.unary[PlayRequest, PlayResponse]("Play")).dependsOn(sharedDep)
+        val playFile = play.toDependency("play", "game")
+        val batch    = Service("test.package", "BatchService").rpc(Rpc.unary[BatchRequest, BatchResponse]("Batch")).dependsOn(playFile)
+        val expected = """syntax = "proto3";
+
+package test.package;
+
+import "game/play.proto";
+
+service BatchService {
+    rpc Batch (BatchRequest) returns (BatchResponse) {}
+}
+
+message BatchRequest {
+    repeated PlayRequest plays = 1;
+}
+
+message BatchResponse {
+    bool ok = 1;
+}
+"""
+
+        assertTrue(batch.render(Nil) == expected, playFile.render(Nil) == play.render(Nil))
+      },
+      test("should not import the file of an unused service named like a message") {
+        case class PlayRequest(id: Int) derives ProtobufCodec
+        case class PlayResponse(ok: Boolean) derives ProtobufCodec
+        case class Play(id: Int) derives ProtobufCodec
+        case class ListRequest(plays: List[Play]) derives ProtobufCodec
+        case class ListResponse(ok: Boolean) derives ProtobufCodec
+
+        val other   = Service("other.package", "Play").rpc(Rpc.unary[PlayRequest, PlayResponse]("Start"))
+        val service = Service("test.package", "ListService")
+          .rpc(Rpc.unary[ListRequest, ListResponse]("List"))
+          .dependsOn(other.toDependency("play"))
+
+        assertTrue(!service.render(Nil).contains("import"))
+      },
       test("should sort imports by path") {
         case class A(v: Int) derives ProtobufCodec
         case class B(v: Int) derives ProtobufCodec

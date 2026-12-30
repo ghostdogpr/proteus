@@ -43,7 +43,10 @@ final case class Dependency(
   private lazy val typeNames: Set[String] = types.map(_.name)
 
   private[proteus] def hasAnyOf(typeNames: Set[String]): Boolean =
-    types.exists(typeDef => typeNames.contains(typeDef.name))
+    types.exists {
+      case _: ProtoIR.TopLevelDef.ServiceDef => false
+      case typeDef                           => typeNames.contains(typeDef.name)
+    }
 
   // Identity-based membership: prefer typeId so two distinct Scala types sharing a proto short
   // name stay distinguishable, and fall back to name when typeId is absent (parsed-from-proto IRs).

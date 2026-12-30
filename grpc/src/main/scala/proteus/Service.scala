@@ -36,14 +36,17 @@ case class Service[Rpcs] private (
   // for the same Scala type merge cleanly before relocation runs once at the dependency level.
   // Pre-dedup: two Scala types that `dedupKey` collapses still have distinct typeIds that must all
   // resolve to the merged FQN, so typeId→FQN maps walk this list.
-  private[proteus] lazy val rawProtoIR: List[ProtoIR.TopLevelDef] =
-    ProtoIR.TopLevelDef.ServiceDef(ProtoIR.Service(name, rpcs.map(_.toProtoIR), comment)) ::
-      rpcs.flatMap(_.messagesToProtoIR)
+  private[proteus] lazy val rawProtoIR: List[ProtoIR.TopLevelDef] = serviceDef :: rawMessages
+
+  private lazy val serviceDef: ProtoIR.TopLevelDef        =
+    ProtoIR.TopLevelDef.ServiceDef(ProtoIR.Service(name, rpcs.map(_.toProtoIR), comment))
+  private lazy val rawMessages: List[ProtoIR.TopLevelDef] = rpcs.flatMap(_.messagesToProtoIR)
+  private lazy val messages: List[ProtoIR.TopLevelDef]    = rawMessages.distinctBy(ProtobufCodec.dedupKey)
 
   /**
     * Converts the service to a ProtoIR representation.
     */
-  lazy val toProtoIR: List[ProtoIR.TopLevelDef] = rawProtoIR.distinctBy(ProtobufCodec.dedupKey)
+  lazy val toProtoIR: List[ProtoIR.TopLevelDef] = serviceDef :: messages
 
   private lazy val nestedInPaths: Map[String, String] = ProtobufCodec.nestedInPaths(toProtoIR)
 
@@ -55,10 +58,15 @@ case class Service[Rpcs] private (
 
   private lazy val typeReferences = toProtoIR.flatMap(_.collectTypeReferences).toSet
 
-  private lazy val filteredTypes          = {
+  // The types are not deduplicated, for the same reason as in `rawProtoIR`. The service itself is never shared:
+  // a dependency can contain a service with the same name from another package.
+  private lazy val ownTypes: List[ProtoIR.TopLevelDef] = {
     val reachableDeps = allDependencies.filter(_.hasAnyOf(typeReferences))
-    ProtobufCodec.relocateNestedIn(toProtoIR.filterNot(d => reachableDeps.exists(_.contains(d))))
+    val sharedTypes   = messages.filter(d => reachableDeps.exists(_.contains(d))).map(ProtobufCodec.dedupKey).toSet
+    serviceDef :: rawMessages.filterNot(d => sharedTypes.contains(ProtobufCodec.dedupKey(d)))
   }
+
+  private lazy val filteredTypes          = ProtobufCodec.relocateNestedIn(ownTypes.distinctBy(ProtobufCodec.dedupKey))
   private lazy val filteredTypeReferences = filteredTypes.flatMap(_.collectTypeReferences).toSet
   private lazy val usedDependencies       = allDependencies.filter(_.hasAnyOf(filteredTypeReferences))
 
@@ -67,8 +75,8 @@ case class Service[Rpcs] private (
     */
   lazy val fileDescriptor: FileDescriptor = {
     ProtobufCodec.throwIfConflicts("service", name, findConflicts)
-    val fileName                  = packageName.fold(toSnakeCase(name))(p => s"${p.replace('.', '/')}/${toSnakeCase(name)}")
-    val fileBuilder               = FileDescriptorProto.newBuilder().setName(s"$fileName.proto").setPackage(packageName.getOrElse(""))
+    val fileName                  = Service.descriptorFileName(packageName, name)
+    val fileBuilder               = FileDescriptorProto.newBuilder().setName(fileName).setPackage(packageName.getOrElse(""))
     val dependencyFileDescriptors = usedDependencies.flatMap(_.fileDescriptor)
 
     dependencyFileDescriptors.foreach(fileDescriptor => fileBuilder.addDependency(fileDescriptor.getName))
@@ -97,6 +105,32 @@ case class Service[Rpcs] private (
     */
   def dependsOn(dependency: Dependency): Service[Rpcs] =
     copy(dependencies = dependencies :+ dependency)
+
+  /**
+    * Converts the service to a dependency, so that another service can use its types, including its request and response types.
+    * The dependency stands for the .proto file of the service, so its name and path must match the file the service is rendered to.
+    * Call this method on the service that is rendered and served, after adding its own dependencies: later changes are not reflected.
+    * Calling `renderToFile` on the dependency writes that file, so that the name is only given once.
+    *
+    * @param dependencyName the name of the .proto file of the service, without the extension.
+    * @param path the path to the .proto file of the service, used when generating import statements.
+    */
+  def toDependency(dependencyName: String, path: String): Dependency =
+    toDependency(dependencyName, Some(path))
+
+  /**
+    * Converts the service to a dependency, so that another service can use its types, including its request and response types.
+    * The dependency stands for the .proto file of the service, so its name must match the file the service is rendered to.
+    * Call this method on the service that is rendered and served, after adding its own dependencies: later changes are not reflected.
+    * Calling `renderToFile` on the dependency writes that file, so that the name is only given once.
+    *
+    * @param dependencyName the name of the .proto file of the service, without the extension.
+    */
+  def toDependency(dependencyName: String): Dependency =
+    toDependency(dependencyName, None)
+
+  private def toDependency(dependencyName: String, path: Option[String]): Dependency =
+    Dependency(dependencyName, packageName, path, ListSet.from(ownTypes), dependencies)
 
   /**
     * Renders the service to a string representation of a .proto file.
@@ -149,6 +183,9 @@ case class Service[Rpcs] private (
 }
 
 object Service {
+
+  private[proteus] def descriptorFileName(packageName: Option[String], name: String): String =
+    s"${packageName.fold("")(p => s"${p.replace('.', '/')}/")}${toSnakeCase(name)}.proto"
 
   /**
     * Creates a new service.
