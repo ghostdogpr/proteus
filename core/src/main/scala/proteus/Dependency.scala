@@ -19,9 +19,10 @@ final case class Dependency(
   dependencies: List[Dependency]
 ) {
   private lazy val typeReferences                       = types.flatMap(_.collectTypeReferences)
+  // A `ListSet`, because imports are rendered in this order.
   private[proteus] val allDependencies: Set[Dependency] = ListSet.from(dependencies) ++ dependencies.flatMap(_.allDependencies)
   private[proteus] lazy val filteredDependencies        = allDependencies.filter(_.hasAnyOf(typeReferences))
-  private lazy val dependencyTypes                      = filteredDependencies.flatMap(_.types)
+  private lazy val dependencyTypes                      = filteredDependencies.toList.flatMap(_.types)
   private[proteus] lazy val filteredTypes               = types -- dependencyTypes
 
   private[proteus] lazy val topLevelFqns: Map[String, String] = {
