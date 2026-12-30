@@ -272,7 +272,7 @@ message BatchResponse {
 }
 """
 
-        assertTrue(batch.render(Nil) == expected, playFile.render(Nil) == play.render(Nil))
+        assertTrue(batch.render(Nil) == expected)
       },
       test("should work with service dependency filtering") {
         val priorityDep = Dependency("priority").add[Priority]

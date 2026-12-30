@@ -36,9 +36,11 @@ case class Service[Rpcs] private (
   // for the same Scala type merge cleanly before relocation runs once at the dependency level.
   // Pre-dedup: two Scala types that `dedupKey` collapses still have distinct typeIds that must all
   // resolve to the merged FQN, so typeId→FQN maps walk this list.
-  private[proteus] lazy val rawProtoIR: List[ProtoIR.TopLevelDef] =
-    ProtoIR.TopLevelDef.ServiceDef(ProtoIR.Service(name, rpcs.map(_.toProtoIR), comment)) ::
-      rpcs.flatMap(_.messagesToProtoIR)
+  private[proteus] lazy val rawProtoIR: List[ProtoIR.TopLevelDef] = serviceDef :: rawMessages
+
+  private lazy val serviceDef: ProtoIR.TopLevelDef        =
+    ProtoIR.TopLevelDef.ServiceDef(ProtoIR.Service(name, rpcs.map(_.toProtoIR), comment))
+  private lazy val rawMessages: List[ProtoIR.TopLevelDef] = rpcs.flatMap(_.messagesToProtoIR)
 
   /**
     * Converts the service to a ProtoIR representation.
@@ -54,11 +56,13 @@ case class Service[Rpcs] private (
 
   private lazy val typeReferences = toProtoIR.flatMap(_.collectTypeReferences).toSet
 
-  // Not deduplicated, for the same reason as `rawProtoIR`.
+  // The types are not deduplicated, for the same reason as in `rawProtoIR`. The service itself is never shared:
+  // a dependency can contain a service with the same name from another package.
   private lazy val ownTypes: List[ProtoIR.TopLevelDef] = {
     val reachableDeps = allDependencies.filter(_.hasAnyOf(typeReferences))
-    val sharedTypes   = toProtoIR.filter(d => reachableDeps.exists(_.contains(d))).map(ProtobufCodec.dedupKey).toSet
-    rawProtoIR.filterNot(d => sharedTypes.contains(ProtobufCodec.dedupKey(d)))
+    val sharedTypes   =
+      rawMessages.distinctBy(ProtobufCodec.dedupKey).filter(d => reachableDeps.exists(_.contains(d))).map(ProtobufCodec.dedupKey).toSet
+    serviceDef :: rawMessages.filterNot(d => sharedTypes.contains(ProtobufCodec.dedupKey(d)))
   }
 
   private lazy val filteredTypes          = ProtobufCodec.relocateNestedIn(ownTypes.distinctBy(ProtobufCodec.dedupKey))
@@ -104,6 +108,7 @@ case class Service[Rpcs] private (
   /**
     * Converts the service to a dependency, so that another service can use its types, including its request and response types.
     * The dependency stands for the .proto file of the service, so its name and path must match the file the service is rendered to.
+    * Call this method on the service that is rendered and served, after adding its own dependencies: later changes are not reflected.
     *
     * @param dependencyName the name of the .proto file of the service, without the extension.
     * @param path the path to the .proto file of the service, used when generating import statements.
@@ -114,6 +119,7 @@ case class Service[Rpcs] private (
   /**
     * Converts the service to a dependency, so that another service can use its types, including its request and response types.
     * The dependency stands for the .proto file of the service, so its name must match the file the service is rendered to.
+    * Call this method on the service that is rendered and served, after adding its own dependencies: later changes are not reflected.
     *
     * @param dependencyName the name of the .proto file of the service, without the extension.
     */

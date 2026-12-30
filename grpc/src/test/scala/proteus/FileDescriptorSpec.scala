@@ -267,7 +267,7 @@ object FileDescriptorSpec extends ZIOSpecDefault {
 
       assertTrue(fd.getDependencies.asScala.map(_.getName).toList == List("protos/shared/common_types.proto"))
     },
-    test("a service used as a dependency has the same descriptor as the service itself") {
+    test("a service used as a dependency is described in the same file as the service itself") {
       sealed trait Kind derives Schema
       object Kind { case class Fast(speed: Int) extends Kind derives Schema }
       case class Shared(v: String) derives Schema, ProtobufCodec
@@ -280,6 +280,17 @@ object FileDescriptorSpec extends ZIOSpecDefault {
       val service  = Service("test.pkg", "PlayService").rpc(Rpc.unary[PlayReq, PlayResp]("Play")).dependsOn(entities)
 
       assertTrue(service.toDependency("play", "game").fileDescriptor.map(_.toProto) == Some(service.fileDescriptor.toProto))
+    },
+    test("a service survives when it uses the file of a same-named service in another package") {
+      case class ReqV1(id: Int) derives Schema, ProtobufCodec
+      case class ReqV2(v1: ReqV1) derives Schema, ProtobufCodec
+      case class RespV1(ok: Boolean) derives Schema, ProtobufCodec
+      case class RespV2(ok: Boolean) derives Schema, ProtobufCodec
+
+      val v1 = Service("greeter.v1", "Greeter").rpc(Rpc.unary[ReqV1, RespV1]("Greet"))
+      val v2 = Service("greeter.v2", "Greeter").rpc(Rpc.unary[ReqV2, RespV2]("Greet")).dependsOn(v1.toDependency("greeter", "v1"))
+
+      assertTrue(v2.fileDescriptor.findServiceByName("Greeter") != null)
     }
   )
 }

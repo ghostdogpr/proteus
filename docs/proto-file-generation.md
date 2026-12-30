@@ -116,7 +116,9 @@ That way, you can share the same types between services.
 :::
 
 If a service uses the request or response types of another service, convert the other service to a dependency with `toDependency`.
+Declaring the same types again in a separate `Dependency` would define them in two files, which gRPC reflection rejects.
 The name and the optional path must match the `.proto` file that the other service is rendered to.
+Add the dependencies of the other service before calling `toDependency`, because later changes are not reflected.
 ```scala
 case class HelloAllRequest(requests: List[HelloRequest]) derives ProtobufCodec
 
