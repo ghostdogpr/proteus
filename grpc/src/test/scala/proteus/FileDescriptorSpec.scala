@@ -24,6 +24,29 @@ object FileDescriptorSpec extends ZIOSpecDefault {
         assertTrue(fd.findMessageTypeByName("Resp") != null) &&
         assertTrue(fd.findServiceByName("Svc") != null)
     },
+    test("dependencies of a file are listed in the order they were added, direct ones first") {
+      case class A(v: Int) derives Schema, ProtobufCodec
+      case class B(v: Int) derives Schema, ProtobufCodec
+      case class C(v: Int) derives Schema, ProtobufCodec
+      case class D(v: Int) derives Schema, ProtobufCodec
+      case class E(v: Int) derives Schema, ProtobufCodec
+      case class Req(a: A, b: B, c: C, d: D, e: E) derives Schema, ProtobufCodec
+      case class Resp(ok: Boolean) derives Schema, ProtobufCodec
+      case class Holder(a: A, b: B, c: C, d: D, e: E) derives Schema, ProtobufCodec
+
+      // e and a are added directly; d and b come with e, and c comes with a.
+      val e        = Dependency("e").add[E].dependsOn(Dependency("d").add[D]).dependsOn(Dependency("b").add[B])
+      val a        = Dependency("a").add[A].dependsOn(Dependency("c").add[C])
+      val expected = List("e.proto", "a.proto", "d.proto", "b.proto", "c.proto")
+      val service  = Service("Svc").rpc(Rpc.unary[Req, Resp]("Do")).dependsOn(e).dependsOn(a)
+      val holder   = Dependency("holder").add[Holder].dependsOn(e).dependsOn(a)
+
+      assertTrue(
+        service.fileDescriptor.getDependencies.asScala.map(_.getName).toList == expected,
+        holder.fileDescriptor.map(_.getDependencies.asScala.map(_.getName).toList) == Some(expected),
+        Dependency.fromServices("common", service).dependencies.map(_.filePath) == expected
+      )
+    },
     test("service file and field names treat an acronym as one word") {
       case class Req(userID: Int) derives Schema, ProtobufCodec
       case class Resp(ok: Boolean) derives Schema, ProtobufCodec
